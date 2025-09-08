@@ -1,0 +1,61 @@
+# Python cache / bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Build / packaging
+.build/
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+wheelhouse/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Logs
+*.log
+
+# Test / coverage / lint caches
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.tox/
+.cache/
+ruff_cache/
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS / misc
+.DS_Store
+Thumbs.db
+
+# Generated outputs
+outputs/
+
+# UV cache (if any)
+.uv/
+
+# IR / generated headers
+mapping_config.h
+
+# Temporary
+*.tmp
+*.bak
+
+# Local scripts artifacts
+scripts/*.out

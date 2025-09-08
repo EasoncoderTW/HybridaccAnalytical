@@ -1,0 +1,174 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/HybridAccAnalytical/ir/schema.json",
+  "title": "HybridAccAnalytical IR",
+  "type": "object",
+  "definitions": {
+    "Dimension": {
+      "type": "object",
+      "required": ["full", "tile", "num_tiles"],
+      "properties": {
+        "full": {"type": "integer", "minimum": 1},
+        "tile": {"type": "integer", "minimum": 1},
+        "num_tiles": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "ScheduleStep": {
+      "type": "object",
+      "required": ["id", "cycles", "loop_indices"],
+      "properties": {
+        "id": {"type": "integer", "minimum": 0},
+        "cycles": {"type": "integer", "minimum": 0},
+        "loop_indices": {"type": "object"}
+      },
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "ir_version",
+    "mapping_id",
+    "workload",
+    "hardware",
+    "tiling",
+    "spatial",
+    "schedule",
+    "memory_tiles",
+    "traffic",
+    "performance",
+    "derived",
+    "meta"
+  ],
+  "properties": {
+    "ir_version": {"type": "string"},
+    "mapping_id": {"type": "string"},
+    "workload": {
+      "type": "object",
+      "required": ["type", "ops", "dtype_bytes", "shape"],
+      "properties": {
+        "type": {"type": "string"},
+        "ops": {"type": "number", "minimum": 0},
+        "dtype_bytes": {"type": "integer", "minimum": 1},
+        "shape": {"type": "object"}
+      },
+      "additionalProperties": true
+    },
+    "hardware": {"type": "object", "additionalProperties": true},
+    "tiling": {
+      "type": "object",
+      "required": ["dimensions"],
+      "properties": {
+        "dimensions": {
+          "type": "object",
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]*$": {"$ref": "#/definitions/Dimension"}
+          },
+          "additionalProperties": false
+        },
+        "factors": {"type": "object"},
+        "tile_volume": {"type": "integer", "minimum": 0},
+        "total_tiles_product": {"type": ["integer", "null"], "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "spatial": {"type": "object", "additionalProperties": true},
+    "schedule": {
+      "type": "object",
+      "required": ["total_cycles", "steps"],
+      "properties": {
+        "total_cycles": {"type": "integer", "minimum": 0},
+        "steps": {"type": "array", "items": {"$ref": "#/definitions/ScheduleStep"}}
+      },
+      "additionalProperties": true
+    },
+    "memory_tiles": {
+      "type": "object",
+      "required": ["input_bytes", "weight_bytes", "output_bytes", "psum_bytes"],
+      "properties": {
+        "input_bytes": {"type": "number", "minimum": 0},
+        "weight_bytes": {"type": "number", "minimum": 0},
+        "output_bytes": {"type": "number", "minimum": 0},
+        "psum_bytes": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "traffic": {
+      "type": "object",
+      "required": [
+        "offchip_bytes",
+        "noc_bytes",
+        "sram_read_bytes",
+        "sram_write_bytes",
+        "weight_broadcast_factor"
+      ],
+      "properties": {
+        "offchip_bytes": {"type": "number", "minimum": 0},
+        "noc_bytes": {"type": "number", "minimum": 0},
+        "sram_read_bytes": {"type": "number", "minimum": 0},
+        "sram_write_bytes": {"type": "number", "minimum": 0},
+        "weight_broadcast_factor": {"type": "number", "minimum": 0},
+        "total_offchip_bytes": {"type": "number", "minimum": 0},
+        "total_sram_read_bytes": {"type": "number", "minimum": 0},
+        "total_sram_write_bytes": {"type": "number", "minimum": 0},
+        "total_noc_bytes": {"type": "number", "minimum": 0},
+        "double_buffer": {"type": "boolean", "description": "是否啟用雙緩衝以與計算重疊傳輸"},
+        "overlap_load_store_ratio": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "description": "0~1 代表每 tile 中 load/store 與 compute 可被隱藏的比例"
+        }
+      },
+      "additionalProperties": true
+    },
+    "performance": {
+      "type": "object",
+      "required": [
+        "latency_cycles",
+        "throughput_ops_per_cycle",
+        "energy_pJ",
+        "area_mm2",
+        "mac_util"
+      ],
+      "properties": {
+        "latency_cycles": {"type": "number", "minimum": 0},
+        "throughput_ops_per_cycle": {"type": "number", "minimum": 0},
+        "energy_pJ": {"type": "number", "minimum": 0},
+        "area_mm2": {"type": "number", "minimum": 0},
+        "mac_util": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "derived": {
+      "type": "object",
+      "required": ["energy_per_op_pJ", "ops_per_mm2"],
+      "properties": {
+        "energy_per_op_pJ": {"type": "number", "minimum": 0},
+        "ops_per_mm2": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "pe_bindings_summary": {"type": "object", "additionalProperties": true},
+    "meta": {
+      "type": "object",
+      "required": [
+        "checksum_sha1",
+        "generated_at_unix",
+        "schema_version",
+        "producer",
+        "compatible_min",
+        "compatible_max"
+      ],
+      "properties": {
+        "checksum_sha1": {"type": "string"},
+        "generated_at_unix": {"type": "number"},
+        "schema_version": {"type": "string"},
+        "producer": {"type": "string"},
+        "compatible_min": {"type": "string"},
+        "compatible_max": {"type": "string"}
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

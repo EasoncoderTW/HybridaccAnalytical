@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hybridacc-analytical"
+version = "0.1.0"
+description = "Hybrid accelerator analytical mapping & performance estimation toolkit"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [
+  { name = "Your Name", email = "you@example.com" }
+]
+license = { text = "MIT" }
+keywords = ["accelerator", "mapping", "performance", "analytical", "AI"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent"
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=7.0",
+  "black>=23.0",
+  "mypy>=1.0",
+  "ruff>=0.1.0"
+]
+
+[project.scripts]
+# 由原本 cli 改為 hybridacc.cli.main:main
+hybridacc = "hybridacc.cli.main:main"
+
+[tool.setuptools]
+# 改為單一 namespace 套件
+packages = ["hybridacc"]
+
+[tool.black]
+line-length = 100
+target-version = ["py39"]
+
+[tool.mypy]
+python_version = "3.9"
+ignore_missing_imports = true
+strict = false
+
+[tool.ruff]
+line-length = 100
+select = ["E", "F", "W"]
+
+[tool.uv]
+# 可於此放置 uv 相關自訂（目前留白以供未來擴充）
