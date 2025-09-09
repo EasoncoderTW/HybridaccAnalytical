@@ -1,6 +1,7 @@
 import math
 from typing import Dict
 from ..core.types import MappingStrategy, HardwareConfig
+from ..core.log import debug, is_debug
 
 class ComputeCycleEstimator:
     MACS_PER_PE_PER_CYCLE = 1  # 假設單 PE 1 MAC/cycle
@@ -19,6 +20,8 @@ class ComputeCycleEstimator:
         denom = effective_pes * ComputeCycleEstimator.MACS_PER_PE_PER_CYCLE * ComputeCycleEstimator.PIPELINE_EFF
         cycles_compute = math.ceil(ops / denom) if denom > 0 else 10**12
         mac_util = pe_util * ComputeCycleEstimator.PIPELINE_EFF
+        if is_debug():
+            debug(f"[Compute] mapping={mapping.id} ops={ops} effective_pes={effective_pes:.2f} pe_util={pe_util:.3f} mac_util={mac_util:.3f} cycles={cycles_compute}")
         return {
             'cycles_compute': float(cycles_compute),
             'effective_pes': float(effective_pes),

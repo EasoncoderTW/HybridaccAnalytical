@@ -1,6 +1,6 @@
 from enum import Enum, auto
 from dataclasses import dataclass, field
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Tuple, Optional, Any
 import math
 
 # ---------------------------------------------------------------------------
@@ -222,6 +222,7 @@ class MappingStrategy:
     schedule: TemporalSchedule
     dlb: DLBManager
     id: str
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
 # ---------------------------------------------------------------------------
 # Estimation result

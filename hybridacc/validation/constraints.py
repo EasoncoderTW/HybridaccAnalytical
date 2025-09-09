@@ -14,32 +14,39 @@ class ConstraintChecker:
     def check(mapping: MappingStrategy, hw: HardwareConfig) -> Tuple[bool,List[str]]:
         reasons: List[str] = []
         wl = mapping.workload
-        # Conv2D 專屬
+        # Conv2D 規則 (放寬版: C_tile = base * num_ci_t, K_tile ∈ {1,2,4,8,16} 且 <= rule[1])
         if isinstance(wl, Conv2DWorkload):
             rule = ConstraintChecker.CONV2D_PE_TILING_RULES.get(wl.R)
             if rule:
                 f = mapping.tiling.tile_size_dict()
-                in_ch_tile = f.get('C', wl.C)
-                out_ch_tile = f.get('K', wl.K)
-                if not (in_ch_tile == rule[0] and out_ch_tile == rule[1]):
-                    reasons.append(f"PE tiling rule mismatch (R={wl.R} requires C={rule[0]},K={rule[1]}) but got C={in_ch_tile},K={out_ch_tile}")
+                C_tile = f.get('C', wl.C)
+                K_tile = f.get('K', wl.K)
+                base_C_tile, max_K_tile = rule
+                allowed_k_set = {1,2,4,8,16}
+                if C_tile < base_C_tile or C_tile % base_C_tile != 0:
+                    reasons.append(f"Conv2D C_tile {C_tile} 不符合 base_C_tile={base_C_tile} 的整數倍")
+                if K_tile not in allowed_k_set or K_tile > max_K_tile:
+                    reasons.append(f"Conv2D K_tile {K_tile} 不在允許集合 {allowed_k_set} 或超過上限 {max_K_tile}")
+            # 新增: metadata 約束 num_ci_t ≤ row_pe_sets
+            meta = getattr(mapping, 'metadata', None) or {}
+            num_ci_t = meta.get('num_ci_t')
+            row_pe_sets = meta.get('row_pe_sets')
+            if isinstance(num_ci_t, int) and isinstance(row_pe_sets, int):
+                if num_ci_t > row_pe_sets:
+                    reasons.append(f"Conv2D num_ci_t {num_ci_t} 不可大於 row_pe_sets {row_pe_sets}（避免跨 cols 的 Ci reduction）")
         # GEMM 專屬: K tile 合法 (需整除 or 最後殘塊允許), N 分佈符合 cols*arrays 容量, M tile 符 rows
         if isinstance(wl, GEMMWorkload):
             f = mapping.tiling.tile_size_dict()
             Mt = f.get('M', wl.M)
             Nt = f.get('N', wl.N)
             Kt = f.get('K', wl.K)
-            # K tile must divide K or be last partial (此處要求整除簡化)
             if wl.K % Kt != 0:
                 reasons.append(f"GEMM K tile {Kt} not dividing K={wl.K}")
-            # Row capacity
             if Mt > hw.pe_array.rows:
                 reasons.append(f"GEMM M tile {Mt} > available rows {hw.pe_array.rows}")
-            # N distribution across cols*arrays
             max_n_parallel = hw.pe_array.cols * hw.pe_array.arrays
             if Nt > max_n_parallel:
                 reasons.append(f"GEMM N tile {Nt} exceeds cols*arrays capacity {max_n_parallel}")
-            # Spatial assignment consistency
             pa = mapping.spatial.pe_assignment
             m_assign = pa.get('M')
             n_assign = pa.get('N')

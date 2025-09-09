@@ -27,10 +27,10 @@ fi
 mkdir -p "$OUT_DIR"
 
 echo "[1] 產生映射..."
-python -m cli.main gen-mapping -i "$INPUT_JSON" -o "$OUT_DIR" --overlap-ratio 0.8
+hybridacc --debug gen-mapping -i "$INPUT_JSON" -o "$OUT_DIR" --overlap-ratio 0.8
 
 echo "[2] 挑選最佳 latency mapping..."
-BEST_JSON=$(python -m cli.main pick-best -d "$OUT_DIR" -obj latency | grep '"chosen_mapping"' || true)
+BEST_JSON=$(hybridacc pick-best -d "$OUT_DIR" -obj latency | grep '"chosen_mapping"' || true)
 CHOSEN_ID=$(echo "$BEST_JSON" | sed -E 's/.*"chosen_mapping" *: *"([^"]+)".*/\1/')
 if [ -z "$CHOSEN_ID" ]; then
   echo "找不到 mapping (可能 gen 失敗)" >&2; exit 1
@@ -40,5 +40,5 @@ MAPPING_FILE="$OUT_DIR/$CHOSEN_ID.json"
 echo "最佳 mapping: $CHOSEN_ID"
 
 echo "[3] 匯出 C header..."
-python -m cli.main dump-c-runtime -f "$MAPPING_FILE" -o "$OUT_DIR/mapping_config.h"
+hybridacc dump-c-runtime -f "$MAPPING_FILE" -o "$OUT_DIR/mapping_config.h"
 echo "完成，輸出位於 $OUT_DIR"

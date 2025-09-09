@@ -1,0 +1,15 @@
+{
+  "hardware": {
+    "pe_array": {"rows": 7, "cols": 4, "arrays": 6},
+    "ports": {"in_act": 16, "weight": 64, "out_act": 64},
+    "memory": {"onchip_bytes": 524288, "offchip_bytes": 4294967296, "bandwidth_bytes_per_cycle": 256},
+    "noc": {"bandwidth_bytes_per_cycle": 512, "latency_cycles": 5, "support_multicast": true, "support_broadcast": true}
+  },
+  "workload": {
+    "type": "CONV2D",
+    "N": 1, "C": 64, "H": 200, "W": 200,
+    "K": 256, "R": 3, "S": 3,
+    "stride": 1, "padding": 1,
+    "dtype_bytes": 2
+  }
+}

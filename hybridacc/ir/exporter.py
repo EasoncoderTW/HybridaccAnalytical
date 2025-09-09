@@ -1,4 +1,4 @@
-import json, hashlib, time
+import json, hashlib, time, math
 from typing import Dict, Any
 from ..core.types import MappingStrategy, HardwareConfig, EstimationResult, WorkloadType, Conv2DWorkload, GEMMWorkload, MHAWorkload
 from ..analysis.memory_traffic import MemoryTrafficEstimator
@@ -51,11 +51,29 @@ def hardware_section(hw: HardwareConfig) -> Dict[str, Any]:
 def tiling_section(mapping: MappingStrategy) -> Dict[str, Any]:
     dims_detail = {d.name: {'full': d.full, 'tile': d.tile, 'num_tiles': d.num_tiles} for d in mapping.tiling.dims}
     factors = {k: v['tile'] for k,v in dims_detail.items()}  # backward compat
+    extra: Dict[str,Any] = {}
+    # 嘗試解析 mapping id (新 conv2D) 中的 CiMul 與 Ho tile
+    if mapping.workload.workload_type == WorkloadType.CONV2D:
+        # CiMul pattern
+        mid = mapping.id
+        ci_mul = None
+        if 'CiMul' in mid:
+            try:
+                ci_mul = int(mid.split('CiMul')[-1].split('_')[0])
+            except Exception:
+                ci_mul = None
+        ho_t = factors.get('Ho')
+        if ci_mul is not None:
+            extra['conv2d_decomp'] = {
+                'num_ci_t': ci_mul,
+                'ho_t': ho_t
+            }
     return {
         'dimensions': dims_detail,
         'factors': factors,  # deprecated
         'tile_volume': mapping.tiling.tile_volume(),
-        'total_tiles_product': mapping.tiling.total_tiles() if hasattr(mapping.tiling, 'total_tiles') else None
+        'total_tiles_product': mapping.tiling.total_tiles() if hasattr(mapping.tiling, 'total_tiles') else None,
+        **extra
     }
 
 def spatial_section(mapping: MappingStrategy) -> Dict[str, Any]:
@@ -130,7 +148,28 @@ def compute_checksum(ir_obj: Dict[str,Any]) -> str:
     raw = json.dumps(filtered, sort_keys=True)
     return hashlib.sha1(raw.encode()).hexdigest()
 
-def pe_binding_summary(mapping: MappingStrategy, limit: int = 32):
+def pe_binding_summary(mapping: MappingStrategy):
+    """
+    Generate a summary of PE (Processing Element) bindings based on the given mapping strategy.
+
+    Args:
+        mapping (MappingStrategy): The mapping strategy object containing spatial and tiling information.
+
+    Returns:
+        dict: A dictionary containing the following keys:
+            - 'total_pe_rows' (int): Total number of PE rows derived from the spatial mapping.
+            - 'total_pe_cols' (int): Total number of PE columns derived from the spatial mapping.
+            - 'total_pe_arrays' (int): Total number of PE arrays derived from the spatial mapping.
+            - 'listed' (list): A list of compact strings, each encoding one PE binding as
+              "r{r}_c{c}_a{a}:{Wid},{Iid},{Oid}".
+            - 'truncated' (bool): Always False (no limit applied).
+
+    Notes:
+        - The function supports different workload types ('GEMM', 'CONV2D', 'MHA') and derives heuristic IDs
+          for weight, input, and output references based on the workload type and tile sizes.
+        - If the workload type is not recognized, default identifiers ('W', 'I', 'O') are used.
+        - No truncation is applied.
+    """
     sm = mapping.spatial
     pe_rows = sum(v[0] for v in sm.pe_assignment.values()) or 1
     pe_cols = sum(v[1] for v in sm.pe_assignment.values()) or 1
@@ -139,12 +178,9 @@ def pe_binding_summary(mapping: MappingStrategy, limit: int = 32):
     # Derive tile sizes
     tile_sizes = mapping.tiling.tile_size_dict()
     wl_type = mapping.workload.workload_type.name
-    count = 0
     for a in range(pe_arrays):
         for r in range(pe_rows):
             for c in range(pe_cols):
-                if count >= limit:
-                    break
                 # Heuristic IDs
                 if wl_type == 'GEMM':
                     m_tile = tile_sizes.get('M')
@@ -154,12 +190,37 @@ def pe_binding_summary(mapping: MappingStrategy, limit: int = 32):
                     input_id = f"A_Mblk{r}" if m_tile else 'A'
                     output_id = f"C_M{r}_N{c}"
                 elif wl_type == 'CONV2D':
-                    k_tile = tile_sizes.get('K')
-                    ho_tile = tile_sizes.get('Ho')
-                    wo_tile = tile_sizes.get('Wo')
-                    weight_id = f"W_Kgrp{c}" if k_tile else 'W'
-                    input_id = f"I_sp{r}" if ho_tile or wo_tile else 'I'
-                    output_id = f"O_sp{r}_K{c}"
+                    # Refined labeling per mapper Ho/K arrays parallel
+                    wl = mapping.workload
+                    Kt = tile_sizes.get('K', 0) or 0
+                    Ho_t = tile_sizes.get('Ho', 0) or 0
+                    # Compute number of K tiles to decide if K grouping applies
+                    K_tiles = math.ceil(wl.K / Kt) if Kt else 1
+                    rows_used = pe_rows
+                    cols_used = pe_cols
+                    apar = (mapping.metadata or {}).get('arrays_parallel', None)
+                    # Spatial input height index with stride
+                    stride = (mapping.metadata or {}).get('i_sp_stride', 1)
+                    sp_idx = (r % max(1, wl.R)) + c * stride + (r // max(1, wl.R)) * cols_used * stride
+                    # 若 arrays 沿 Ho 並行，跨 array 累計 I_sp（不從 0 開始）
+                    row_sets = (rows_used // max(1, wl.R))
+                    if apar == 'Ho':
+                        sp_idx += a * stride * (row_sets * cols_used)
+                    # K group index: constant within an array
+                    if apar == 'K':
+                        kgrp = a
+                    else:
+                        kgrp = 0
+                    # Build labels
+                    rmod = r % max(1, wl.R)
+                    weight_id = f"W{rmod}_Kgrp{kgrp}" if K_tiles > 1 else f"W{rmod}"
+                    input_id = f"I_sp{sp_idx}" if Ho_t else 'I'
+                    # O_sp 在 pe_set 中累加成同一個 Ho -> 垂直 R 個 PE 應相同
+                    o_sp_idx = (r // max(1, wl.R)) * cols_used + c
+                    # 若 arrays 沿 Ho 並行，跨 array 累計 O_sp
+                    if apar == 'Ho':
+                        o_sp_idx += a * (row_sets * cols_used)
+                    output_id = f"O_sp{o_sp_idx}" + (f"_K{kgrp}" if K_tiles > 1 else "")
                 elif wl_type == 'MHA':
                     s_tile = tile_sizes.get('S')
                     d_tile = tile_sizes.get('D')
@@ -169,21 +230,13 @@ def pe_binding_summary(mapping: MappingStrategy, limit: int = 32):
                     output_id = f"O_row{r}_col{c}"
                 else:
                     weight_id = 'W'; input_id='I'; output_id='O'
-                entries.append({
-                    'pe': f"r{r}_c{c}_a{a}",
-                    'weight_ref': weight_id,
-                    'input_ref': input_id,
-                    'output_ref': output_id
-                })
-                count += 1
-            if count >= limit: break
-        if count >= limit: break
+                entries.append(f"r{r}_c{c}_a{a}:{weight_id},{input_id},{output_id}")
     return {
         'total_pe_rows': pe_rows,
         'total_pe_cols': pe_cols,
         'total_pe_arrays': pe_arrays,
         'listed': entries,
-        'truncated': (pe_rows*pe_cols*pe_arrays) > limit
+        'truncated': False
     }
 
 def mapping_to_ir(mapping: MappingStrategy, hw: HardwareConfig, est: EstimationResult) -> Dict[str, Any]:
@@ -195,6 +248,7 @@ def mapping_to_ir(mapping: MappingStrategy, hw: HardwareConfig, est: EstimationR
         'workload': workload_section(mapping),
         'hardware': hardware_section(hw),
         'tiling': tiling_section(mapping),
+        'mapping_metadata': mapping.metadata,  # 新增 metadata 直接暴露
         'spatial': spatial_section(mapping),
         'schedule': schedule_section(mapping),
         **tsec,

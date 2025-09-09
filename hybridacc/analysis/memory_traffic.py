@@ -1,6 +1,7 @@
 from typing import Dict
 from ..core.types import MappingStrategy, Conv2DWorkload, GEMMWorkload, MHAWorkload
 from .reuse import ReuseAnalyzer
+from ..core.log import debug, is_debug
 
 class MemoryTrafficEstimator:
     @staticmethod
@@ -13,6 +14,8 @@ class MemoryTrafficEstimator:
         wl = mapping.workload
         factors = mapping.tiling.tile_size_dict()
         dtype = getattr(wl, 'dtype_bytes', 2)
+        if is_debug():
+            debug(f"[MemTraffic] start mapping={mapping.id} factors={factors} dtype={dtype} double_buffer={double_buffer} overlap={overlap_load_store}")
         if isinstance(wl, Conv2DWorkload):
             Kt = factors.get("K", wl.K)
             Ct = factors.get("C", wl.C)
@@ -26,6 +29,8 @@ class MemoryTrafficEstimator:
             input_tile_bytes = Ct * Hin_tile * Win_tile * dtype
             output_tile_bytes = Kt * Hot * Wot * dtype
             psum_tile_bytes = output_tile_bytes
+            if is_debug():
+                debug(f"[MemTraffic][CONV2D] Kt={Kt} Ct={Ct} Hot={Hot} Wot={Wot} Hin_tile={Hin_tile} Win_tile={Win_tile}")
         elif isinstance(wl, GEMMWorkload):
             Mt = factors.get("M", wl.M)
             Nt = factors.get("N", wl.N)
@@ -34,6 +39,8 @@ class MemoryTrafficEstimator:
             weight_tile_bytes = Kt * Nt * dtype  # B
             output_tile_bytes = Mt * Nt * dtype  # C
             psum_tile_bytes = output_tile_bytes
+            if is_debug():
+                debug(f"[MemTraffic][GEMM] Mt={Mt} Nt={Nt} Kt={Kt}")
         elif isinstance(wl, MHAWorkload):
             St = factors.get('S', wl.S)
             Dt = factors.get('D', wl.D)
@@ -43,9 +50,13 @@ class MemoryTrafficEstimator:
             input_tile_bytes = qkv_tile
             output_tile_bytes = qkv_tile
             psum_tile_bytes = output_tile_bytes
+            if is_debug():
+                debug(f"[MemTraffic][MHA] St={St} Dt={Dt} Ht={Ht} B={wl.B}")
         else:
             raise NotImplementedError("Workload not supported for memory traffic estimation")
         reuse = ReuseAnalyzer.reuse_for(mapping)
+        if is_debug():
+            debug(f"[MemTraffic] reuse={reuse}")
         bytes_offchip = weight_tile_bytes + input_tile_bytes + output_tile_bytes
         bytes_noc = (weight_tile_bytes / reuse['weight_reuse'] +
                      input_tile_bytes / reuse['input_reuse'] +
@@ -63,6 +74,8 @@ class MemoryTrafficEstimator:
         total_noc = bytes_noc * total_tiles
         total_sram_read = sram_read * total_tiles
         total_sram_write = sram_write * total_tiles
+        if is_debug():
+            debug(f"[MemTraffic] per_tile offchip={bytes_offchip} noc={bytes_noc:.2f} sram_r={sram_read} sram_w={sram_write} total_tiles={total_tiles}")
         return {
             'bytes_offchip': float(bytes_offchip),
             'bytes_noc': float(bytes_noc),
