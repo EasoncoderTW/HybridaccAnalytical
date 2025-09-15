@@ -11,7 +11,7 @@ if [ ! -f "$INPUT_JSON" ]; then
     "pe_array": {"rows": 8, "cols": 8, "arrays": 1},
     "ports": {"in_act": 32, "weight": 32, "out_act": 32},
     "memory": {"onchip_bytes": 262144, "offchip_bytes": 1073741824, "bandwidth_bytes_per_cycle": 256},
-    "noc": {"bandwidth_bytes_per_cycle": 512, "latency_cycles": 5, "support_multicast": true, "support_broadcast": true}
+    "noc": {"bandwidth_bytes_per_cycle": 512, "latency_cycles": 5, "support_multicast": true}
   },
   "workload": {
     "type": "CONV2D",
@@ -42,3 +42,9 @@ echo "最佳 mapping: $CHOSEN_ID"
 echo "[3] 匯出 C header..."
 hybridacc dump-c-runtime -f "$MAPPING_FILE" -o "$OUT_DIR/mapping_config.h"
 echo "完成，輸出位於 $OUT_DIR"
+
+echo "[4] 繪製統計散佈圖 (x=throughput, y=latency, 色彩=utilization)..."
+hybridacc plot-scatter -d "$OUT_DIR" -o "$OUT_DIR/scatter.png" --cmap viridis || {
+  echo "繪圖失敗：請確認已安裝 matplotlib (pip install matplotlib)" >&2
+}
+echo "散佈圖輸出：$OUT_DIR/scatter.png"

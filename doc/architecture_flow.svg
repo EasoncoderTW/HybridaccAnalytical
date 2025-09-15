@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1400" height="780" viewBox="0 0 1400 780" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="10" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,3 L0,6 z" fill="#555" />
+    </marker>
+    <style><![CDATA[
+      .box { fill:#f9fbff; stroke:#7aa2ff; stroke-width:1.2; rx:8; ry:8; }
+      .mod { fill:#fffaf3; stroke:#f5a623; }
+      .file { fill:#f7fff5; stroke:#5cb85c; }
+      .op { fill:#fff5f8; stroke:#d87093; }
+      .title { font-weight:700; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif; font-size:12px; }
+      .note { fill:#333; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif; font-size:12px; }
+      .group { fill:none; stroke:#bbb; stroke-dasharray:6 4; }
+      .arrow { stroke:#555; stroke-width:1.2; fill:none; marker-end:url(#arrow); }
+    ]]></style>
+  </defs>
+  <!-- 白色背景 -->
+  <rect x="0" y="0" width="100%" height="100%" fill="#ffffff" />
+
+  <!-- Groups -->
+  <rect x="20" y="40" width="410" height="330" class="group" />
+  <text x="30" y="58" class="note">輸入與 CLI</text>
+
+  <rect x="460" y="40" width="900" height="330" class="group" />
+  <text x="470" y="58" class="note">映射產生與效能估算</text>
+
+  <rect x="20" y="400" width="1340" height="320" class="group" />
+  <text x="30" y="418" class="note">結果輸出、挑選最佳、C Runtime</text>
+
+  <!-- Input JSON -->
+  <rect x="40" y="90" width="180" height="70" class="file box" />
+  <text x="50" y="112" class="title">examples/*.json</text>
+  <text x="50" y="130" class="note">hardware + workload</text>
+  <text x="50" y="148" class="note">(CONV2D/GEMM/MHA)</text>
+
+  <!-- CLI gen-mapping -->
+  <rect x="240" y="90" width="170" height="70" class="op box" />
+  <text x="250" y="112" class="title">hybridacc gen-mapping</text>
+  <text x="250" y="130" class="note">讀取 JSON、建構物件</text>
+
+  <!-- Arrows Input -> gen-mapping -->
+  <path d="M220,125 L240,125" class="arrow" />
+
+  <!-- MappingGenerator -->
+  <rect x="500" y="90" width="210" height="120" class="mod box" />
+  <text x="510" y="112" class="title">mapping.generator</text>
+  <text x="510" y="130" class="note">MappingGenerator.generate()</text>
+  <text x="510" y="148" class="note">產生 Tiling / Spatial / Schedule / DLB</text>
+  <text x="510" y="166" class="note">validation.constraints 檢查</text>
+
+  <!-- ConstraintChecker node (inline) -->
+  <rect x="730" y="90" width="200" height="80" class="mod box" />
+  <text x="740" y="112" class="title">validation.constraints</text>
+  <text x="740" y="130" class="note">容量/PE維度/一致性檢查</text>
+
+  <!-- PerformanceModel -->
+  <rect x="960" y="90" width="360" height="170" class="mod box" />
+  <text x="970" y="112" class="title">cost.performance</text>
+  <text x="970" y="130" class="note">PerformanceModel.estimate()</text>
+  <text x="970" y="148" class="note">- analysis.compute_cycles</text>
+  <text x="970" y="166" class="note">- analysis.memory_traffic</text>
+  <text x="970" y="184" class="note">- cost.constants</text>
+  <text x="970" y="202" class="note">Double buffer + overlap ratio</text>
+
+  <!-- IR exporter -->
+  <rect x="960" y="280" width="360" height="70" class="mod box" />
+  <text x="970" y="302" class="title">ir.exporter</text>
+  <text x="970" y="320" class="note">mapping_to_ir() / dump_ir_file()</text>
+
+  <!-- Arrows across pipeline -->
+  <path d="M410,125 L440,125 L440,150 L500,150" class="arrow" />
+  <path d="M710,130 L730,130" class="arrow" />
+  <path d="M930,130 L960,130" class="arrow" />
+  <path d="M1140,260 L1140,280" class="arrow" />
+
+  <!-- Outputs: IR files -->
+  <rect x="40" y="450" width="300" height="100" class="file box" />
+  <text x="50" y="472" class="title">outputs/[workload]/*.json</text>
+  <text x="50" y="490" class="note">每個 mapping 的 IR：</text>
+  <text x="50" y="508" class="note">workload / hardware / tiling / spatial / schedule</text>
+  <text x="50" y="526" class="note">memory_tiles / traffic / performance / derived / meta</text>
+
+  <!-- Outputs: summary -->
+  <rect x="40" y="570" width="300" height="70" class="file box" />
+  <text x="50" y="592" class="title">outputs/[workload]/summary.json</text>
+  <text x="50" y="610" class="note">latency / energy / throughput</text>
+
+  <!-- Arrow exporter -> outputs -->
+  <path d="M1140,350 L1140,420 L340,420 L340,450" class="arrow" />
+  <path d="M190,550 L190,570" class="arrow" />
+
+  <!-- pick-best -->
+  <rect x="380" y="560" width="200" height="60" class="op box" />
+  <text x="390" y="582" class="title">hybridacc pick-best</text>
+  <text x="390" y="600" class="note">-obj latency|energy|throughput</text>
+
+  <!-- Arrow summary -> pick-best -->
+  <path d="M340,605 L380,590" class="arrow" />
+
+  <!-- Best selection result -->
+  <rect x="600" y="560" width="260" height="60" class="box" />
+  <text x="610" y="582" class="title">選擇最佳 mapping_id</text>
+  <text x="610" y="600" class="note">輸出 JSON：{"chosen_mapping": ...}</text>
+
+  <!-- dump-c-runtime -->
+  <rect x="880" y="560" width="220" height="60" class="op box" />
+  <text x="890" y="582" class="title">hybridacc dump-c-runtime</text>
+  <text x="890" y="600" class="note">由單一 IR 產生 C header</text>
+
+  <!-- Header output -->
+  <rect x="1120" y="550" width="220" height="80" class="file box" />
+  <text x="1130" y="572" class="title">mapping_config.h</text>
+  <text x="1130" y="590" class="note">GEMM/Conv2D/MHA</text>
+  <text x="1130" y="608" class="note">對應 tile 與迴圈參數</text>
+
+  <!-- Arrows pick-best -> dump-c-runtime -> header -->
+  <path d="M860,590 L880,590" class="arrow" />
+  <path d="M1100,590 L1120,590" class="arrow" />
+
+  <!-- Scripts -->
+  <rect x="40" y="240" width="370" height="110" class="op box" />
+  <text x="50" y="262" class="title">scripts/*.sh</text>
+  <text x="50" y="280" class="note">demo_conv2d.sh / demo_gemm.sh / demo_mha.sh</text>
+  <text x="50" y="298" class="note">自動：建立範例 → gen-mapping → pick-best → dump-c-runtime</text>
+
+  <!-- Arrow scripts -> gen-mapping -->
+  <path d="M410,295 L460,150" class="arrow" />
+
+  <!-- Legend -->
+  <rect x="40" y="700" width="14" height="14" class="file box" />
+  <text x="62" y="711" class="note">檔案 / 輸入/輸出</text>
+  <rect x="220" y="700" width="14" height="14" class="op box" />
+  <text x="242" y="711" class="note">CLI/操作</text>
+  <rect x="360" y="700" width="14" height="14" class="mod box" />
+  <text x="382" y="711" class="note">模組 / 元件</text>
+</svg>

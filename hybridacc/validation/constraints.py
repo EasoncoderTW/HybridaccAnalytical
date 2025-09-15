@@ -78,12 +78,20 @@ class ConstraintChecker:
                 reasons.append(f"D cols_used {d_assign[1]} != D tile {Dt}")
             if h_assign and h_assign[2] != Ht:
                 reasons.append(f"H arrays_used {h_assign[2]} != H tile {Ht}")
-        # SRAM / on-chip 容量
+        # SRAM / on-chip 容量（DLB 每 array 獨立）：以 per-array 需求 vs onchip_bytes 檢查
         try:
             traffic = MemoryTrafficEstimator.estimate(mapping)
-            tile_onchip = traffic['input_tile_bytes'] + traffic['weight_tile_bytes'] + traffic['psum_tile_bytes']
-            if tile_onchip > hw.memory.onchip_bytes:
-                reasons.append(f"On-chip capacity exceeded: tile={tile_onchip} > {hw.memory.onchip_bytes}")
+            per_array_onchip = traffic.get('per_array_weight_tile_bytes', 0) + \
+                                traffic.get('per_array_input_tile_bytes', 0) + \
+                                traffic.get('per_array_psum_tile_bytes', traffic.get('per_array_output_tile_bytes', 0))
+            # 若無 per-array 欄位，退回舊邏輯（跨 arrays 聚合）
+            if per_array_onchip > 0:
+                if per_array_onchip > hw.memory.onchip_bytes:
+                    reasons.append(f"Per-array on-chip capacity exceeded: tile={per_array_onchip} > {hw.memory.onchip_bytes}")
+            else:
+                tile_onchip = traffic['input_tile_bytes'] + traffic['weight_tile_bytes'] + traffic['psum_tile_bytes']
+                if tile_onchip > hw.memory.onchip_bytes:
+                    reasons.append(f"On-chip capacity exceeded: tile={tile_onchip} > {hw.memory.onchip_bytes}")
         except Exception as e:
             reasons.append(f"Traffic estimation failed: {e}")
         # PE assignment bounds

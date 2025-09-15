@@ -11,7 +11,7 @@ if [ ! -f "$INPUT_JSON" ]; then
     "pe_array": {"rows": 32, "cols": 16, "arrays": 1},
     "ports": {"in_act": 128, "weight": 128, "out_act": 128},
     "memory": {"onchip_bytes": 1048576, "offchip_bytes": 4294967296, "bandwidth_bytes_per_cycle": 1024},
-    "noc": {"bandwidth_bytes_per_cycle": 2048, "latency_cycles": 6, "support_multicast": true, "support_broadcast": true}
+    "noc": {"bandwidth_bytes_per_cycle": 2048, "latency_cycles": 6, "support_multicast": true}
   },
   "workload": {
     "type": "MHA",

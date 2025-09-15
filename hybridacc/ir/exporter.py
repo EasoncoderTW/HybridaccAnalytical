@@ -43,8 +43,7 @@ def hardware_section(hw: HardwareConfig) -> Dict[str, Any]:
         'noc': {
             'bandwidth_bytes_per_cycle': hw.noc.bandwidth_bytes_per_cycle,
             'latency_cycles': hw.noc.latency_cycles,
-            'multicast': hw.noc.support_multicast,
-            'broadcast': hw.noc.support_broadcast
+            'multicast': hw.noc.support_multicast
         }
     }
 
@@ -121,7 +120,10 @@ def traffic_sections(mapping: MappingStrategy) -> Dict[str, Any]:
             'total_sram_read_bytes': t.get('total_sram_read_bytes', t['bytes_sram_read']),
             'total_sram_write_bytes': t.get('total_sram_write_bytes', t['bytes_sram_write']),
             'double_buffer': t.get('double_buffer', True),
-            'overlap_load_store_ratio': t.get('overlap_load_store_ratio', 0.8)
+            'overlap_load_store_ratio': t.get('overlap_load_store_ratio', 0.8),
+            'reuse_pe': t.get('reuse_pe'),
+            'reuse_array': t.get('reuse_array'),
+            'reuse_effective': t.get('reuse_effective')
         }
     }
 

@@ -11,7 +11,7 @@ if [ ! -f "$INPUT_JSON" ]; then
     "pe_array": {"rows": 16, "cols": 16, "arrays": 1},
     "ports": {"in_act": 64, "weight": 64, "out_act": 64},
     "memory": {"onchip_bytes": 524288, "offchip_bytes": 2147483648, "bandwidth_bytes_per_cycle": 512},
-    "noc": {"bandwidth_bytes_per_cycle": 1024, "latency_cycles": 4, "support_multicast": true, "support_broadcast": true}
+    "noc": {"bandwidth_bytes_per_cycle": 1024, "latency_cycles": 4, "support_multicast": true}
   },
   "workload": {
     "type": "GEMM",

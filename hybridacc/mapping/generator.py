@@ -137,7 +137,8 @@ class MappingGenerator:
                                 schedule=schedule,
                                 dlb=dlb,
                                 id=mapping_id,
-                                metadata={'num_ci_t': num_ci_t, 'ho_t': ho_t, 'row_pe_sets': row_pe_sets, 'arrays_parallel': apar, 'arrays_used': arrays_used}
+                                metadata={'num_ci_t': num_ci_t, 'ho_t': ho_t, 'row_pe_sets': row_pe_sets, 'arrays_parallel': apar, 'arrays_used': arrays_used,
+                                          'temporal_order': ['K','C','psum','Ho']}
                             )
                             ok, reasons = ConstraintChecker.check(m, hw)
                             if ok:

@@ -18,7 +18,9 @@ classifiers = [
   "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent"
 ]
-dependencies = []
+dependencies = [
+  "matplotlib>=3.5"
+]
 
 [project.optional-dependencies]
 dev = [
@@ -32,9 +34,8 @@ dev = [
 # 由原本 cli 改為 hybridacc.cli.main:main
 hybridacc = "hybridacc.cli.main:main"
 
-[tool.setuptools]
-# 改為單一 namespace 套件
-packages = ["hybridacc"]
+[tool.setuptools.packages.find]
+include = ["hybridacc*"]
 
 [tool.black]
 line-length = 100

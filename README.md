@@ -64,7 +64,7 @@ hybridacc -h
     "pe_array": {"rows": 8, "cols": 8, "arrays": 1},
     "ports": {"in_act": 32, "weight": 32, "out_act": 32},
     "memory": {"onchip_bytes": 262144, "offchip_bytes": 2147483648, "bandwidth_bytes_per_cycle": 256},
-    "noc": {"bandwidth_bytes_per_cycle": 512, "latency_cycles": 5, "support_multicast": true, "support_broadcast": true}
+    "noc": {"bandwidth_bytes_per_cycle": 512, "latency_cycles": 5, "support_multicast": true}
   },
   "workload": {
     "type": "CONV2D",

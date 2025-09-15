@@ -112,14 +112,18 @@ class PortBandwidth:
 class MemoryConfig:
     onchip_bytes: int
     offchip_bytes: int
-    bandwidth_bytes_per_cycle: int
+    bandwidth_bytes_per_cycle: int  # 舊版共用帶寬（仍保留相容性）
+    # 新增：可選分離欄位（若未提供則由上列欄位與 0 作為預設）
+    offchip_bandwidth_bytes_per_cycle: int = 0
+    onchip_latency_cycles: int = 0
+    offchip_latency_cycles: int = 0
 
 @dataclass
 class NoCConfig:
     bandwidth_bytes_per_cycle: int
     latency_cycles: int
     support_multicast: bool = True
-    support_broadcast: bool = True
+    # support_broadcast 已移除
 
 @dataclass
 class HardwareConfig:
