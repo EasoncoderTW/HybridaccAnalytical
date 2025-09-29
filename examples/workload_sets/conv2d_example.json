@@ -1,0 +1,14 @@
+{
+  "name": "conv2d_example_set",
+  "hardware": { "freq_hz": 1000000000 },
+  "workloads": [
+    {
+      "id": "convA",
+      "type": "CONV2D",
+      "N": 1, "C": 64, "H": 200, "W": 200,
+      "K": 256, "R": 3, "S": 3,
+      "stride": 1, "padding": 1,
+      "dtype_bytes": 2
+    }
+  ]
+}

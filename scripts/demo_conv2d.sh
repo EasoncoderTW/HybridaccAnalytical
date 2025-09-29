@@ -4,47 +4,55 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$ROOT_DIR/outputs/conv2d_demo"
 INPUT_JSON="$ROOT_DIR/examples/conv2d_example.json"
 
-if [ ! -f "$INPUT_JSON" ]; then
-  cat > "$INPUT_JSON" <<'EOF'
-{
-  "hardware": {
-    "pe_array": {"rows": 8, "cols": 8, "arrays": 1},
-    "ports": {"in_act": 32, "weight": 32, "out_act": 32},
-    "memory": {"onchip_bytes": 262144, "offchip_bytes": 1073741824, "bandwidth_bytes_per_cycle": 256},
-    "noc": {"bandwidth_bytes_per_cycle": 512, "latency_cycles": 5, "support_multicast": true}
-  },
-  "workload": {
-    "type": "CONV2D",
-    "N": 1, "C": 64, "H": 56, "W": 56,
-    "K": 64, "R": 3, "S": 3,
-    "stride": 1, "padding": 1,
-    "dtype_bytes": 2
-  }
-}
-EOF
-fi
+# 新增：支援腳本層級 --debug 參數，傳遞到 hybridacc 全域旗標
+DEBUG_FLAG=()
+for a in "$@"; do
+  if [[ "$a" == "--debug" ]]; then DEBUG_FLAG=(--debug); fi
+done
 
 mkdir -p "$OUT_DIR"
 
-echo "[1] 產生映射..."
-hybridacc --debug gen-mapping -i "$INPUT_JSON" -o "$OUT_DIR" --overlap-ratio 0.8
+echo "[1] 產生映射 (Conv2D)..."
+hybridacc ${DEBUG_FLAG[@]:-} gen-mapping --input "$INPUT_JSON" --output-dir "$OUT_DIR" --progress --limit-mappings 80 || {
+  echo "gen-mapping 失敗" >&2; exit 1; }
 
 echo "[2] 挑選最佳 latency mapping..."
-BEST_JSON=$(hybridacc pick-best -d "$OUT_DIR" -obj latency | grep '"chosen_mapping"' || true)
+BEST_JSON=$(hybridacc ${DEBUG_FLAG[@]:-} pick-best --ir-dir "$OUT_DIR" --objective latency | grep '"chosen_mapping"' || true)
 CHOSEN_ID=$(echo "$BEST_JSON" | sed -E 's/.*"chosen_mapping" *: *"([^"]+)".*/\1/')
 if [ -z "$CHOSEN_ID" ]; then
   echo "找不到 mapping (可能 gen 失敗)" >&2; exit 1
 fi
-
 MAPPING_FILE="$OUT_DIR/$CHOSEN_ID.json"
 echo "最佳 mapping: $CHOSEN_ID"
 
 echo "[3] 匯出 C header..."
-hybridacc dump-c-runtime -f "$MAPPING_FILE" -o "$OUT_DIR/mapping_config.h"
-echo "完成，輸出位於 $OUT_DIR"
+hybridacc ${DEBUG_FLAG[@]:-} dump-c-runtime --ir-file "$MAPPING_FILE" --out "$OUT_DIR/mapping_config.h"
+[ -f "$OUT_DIR/mapping_config.h" ] && echo "已產生 header: $OUT_DIR/mapping_config.h"
 
-echo "[4] 繪製統計散佈圖 (x=throughput, y=latency, 色彩=utilization)..."
-hybridacc plot-scatter -d "$OUT_DIR" -o "$OUT_DIR/scatter.png" --cmap viridis || {
-  echo "繪圖失敗：請確認已安裝 matplotlib (pip install matplotlib)" >&2
-}
-echo "散佈圖輸出：$OUT_DIR/scatter.png"
+echo "[4] 顯示 DRAM traffic (JSON)..."
+hybridacc ${DEBUG_FLAG[@]:-} show-traffic --ir-file "$MAPPING_FILE" --format json | head -n 20 || true
+
+if command -v python >/dev/null 2>&1; then
+  echo "[5] 解析 latency/throughput (Python quick check)"
+  python - <<PY
+import json,glob,os,sys
+p='$OUT_DIR'
+vals=[]
+for f in glob.glob(os.path.join(p,'*.json')):
+    if f.endswith('summary.json'): continue
+    with open(f) as fh: ir=json.load(fh)
+    perf=ir['performance']
+    vals.append((perf['latency_cycles'],perf['throughput_ops_per_cycle'],os.path.basename(f)))
+vals.sort()
+print('最小 latency 前 3:')
+for v in vals[:3]: print(v)
+PY
+fi
+
+echo "[6] 繪製散佈圖 (throughput-latency)..."
+PLOT_PNG="$OUT_DIR/scatter.png"
+hybridacc ${DEBUG_FLAG[@]:-} plot-scatter -d "$OUT_DIR" --plot-output "$PLOT_PNG" --cmap viridis --pickbest || {
+  echo "繪圖失敗：請確認已安裝 matplotlib (pip install matplotlib)" >&2; }
+[ -f "$PLOT_PNG" ] && echo "散佈圖輸出：$PLOT_PNG"
+
+echo "完成 Conv2D demo"

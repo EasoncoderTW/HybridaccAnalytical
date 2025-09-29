@@ -4,32 +4,23 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$ROOT_DIR/outputs/mha_demo"
 INPUT_JSON="$ROOT_DIR/examples/mha_example.json"
 
+# 新增：支援腳本層級 --debug，傳遞給 hybridacc 全域參數
+DEBUG_FLAG=()
+for a in "$@"; do
+  if [[ "$a" == "--debug" ]]; then DEBUG_FLAG=(--debug); fi
+done
+
 if [ ! -f "$INPUT_JSON" ]; then
-  cat > "$INPUT_JSON" <<'EOF'
-{
-  "hardware": {
-    "pe_array": {"rows": 32, "cols": 16, "arrays": 1},
-    "ports": {"in_act": 128, "weight": 128, "out_act": 128},
-    "memory": {"onchip_bytes": 1048576, "offchip_bytes": 4294967296, "bandwidth_bytes_per_cycle": 1024},
-    "noc": {"bandwidth_bytes_per_cycle": 2048, "latency_cycles": 6, "support_multicast": true}
-  },
-  "workload": {
-    "type": "MHA",
-    "B": 1, "H": 8, "S": 512, "D": 64,
-    "dtype_bytes": 2,
-    "include_proj": false
-  }
-}
-EOF
+  echo "找不到 MHA 範例 JSON: $INPUT_JSON" >&2; exit 1
 fi
 
 mkdir -p "$OUT_DIR"
 
 echo "[1] 產生映射 (MHA)..."
-hybridacc gen-mapping -i "$INPUT_JSON" -o "$OUT_DIR" --overlap-ratio 0.9
+hybridacc ${DEBUG_FLAG[@]:-} gen-mapping --input "$INPUT_JSON" --output-dir "$OUT_DIR" --limit-mappings 70 || { echo "gen-mapping 失敗" >&2; exit 1; }
 
-echo "[2] 選擇最佳 energy mapping..."
-BEST_JSON=$(hybridacc pick-best -d "$OUT_DIR" -obj energy | grep '"chosen_mapping"' || true)
+echo "[2] 選擇最佳 latency mapping..."
+BEST_JSON=$(hybridacc ${DEBUG_FLAG[@]:-} pick-best --ir-dir "$OUT_DIR" --objective latency | grep '"chosen_mapping"' || true)
 CHOSEN_ID=$(echo "$BEST_JSON" | sed -E 's/.*"chosen_mapping" *: *"([^"]+)".*/\1/')
 if [ -z "$CHOSEN_ID" ]; then
   echo "找不到 mapping (可能 gen 失敗)" >&2; exit 1
@@ -38,5 +29,21 @@ MAPPING_FILE="$OUT_DIR/$CHOSEN_ID.json"
 echo "最佳 mapping: $CHOSEN_ID"
 
 echo "[3] 匯出 C header..."
-hybridacc dump-c-runtime -f "$MAPPING_FILE" -o "$OUT_DIR/mapping_config.h"
-echo "完成，輸出位於 $OUT_DIR"
+hybridacc ${DEBUG_FLAG[@]:-} dump-c-runtime --ir-file "$MAPPING_FILE" --out "$OUT_DIR/mapping_config.h"
+[ -f "$OUT_DIR/mapping_config.h" ] && echo "已產生 header: $OUT_DIR/mapping_config.h"
+
+echo "[4] 顯示 DRAM traffic (CSV)..."
+hybridacc ${DEBUG_FLAG[@]:-} show-traffic --ir-file "$MAPPING_FILE" --format csv | sed -n '1,3p'
+
+if command -v python >/dev/null 2>&1; then
+  echo "[5] 檢視 energy breakdown (Python)"
+  python - <<PY
+import json,os
+with open('$MAPPING_FILE') as f: ir=json.load(f)
+eng=ir.get('performance',{}).get('energy_breakdown',{})
+print('energy_breakdown keys:', list(eng.keys()))
+print(eng)
+PY
+fi
+
+echo "完成 MHA demo"

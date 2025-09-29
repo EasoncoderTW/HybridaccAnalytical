@@ -1,0 +1,28 @@
+{
+  "hardwares": [
+    {
+      "id": "tiny",
+      "hardware": {
+        "pe_array": {"rows": 8, "cols": 8, "arrays": 1},
+        "memory": {"onchip_bytes": 262144, "offchip_bytes": 2147483648, "bandwidth_bytes_per_cycle": 256},
+        "noc": {"bandwidth_bytes_per_cycle": 512, "latency_cycles": 5}
+      }
+    },
+    {
+      "id": "wider",
+      "hardware": {
+        "pe_array": {"rows": 8, "cols": 16, "arrays": 1},
+        "memory": {"onchip_bytes": 524288, "offchip_bytes": 2147483648, "bandwidth_bytes_per_cycle": 512},
+        "noc": {"bandwidth_bytes_per_cycle": 1024, "latency_cycles": 5}
+      }
+    },
+    {
+      "id": "deep_array",
+      "hardware": {
+        "pe_array": {"rows": 16, "cols": 16, "arrays": 2},
+        "memory": {"onchip_bytes": 1048576, "offchip_bytes": 4294967296, "bandwidth_bytes_per_cycle": 1024},
+        "noc": {"bandwidth_bytes_per_cycle": 2048, "latency_cycles": 6}
+      }
+    }
+  ]
+}

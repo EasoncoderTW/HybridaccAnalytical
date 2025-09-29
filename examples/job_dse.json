@@ -1,0 +1,15 @@
+{
+  "command": "dse-pe-array",
+  "input": "examples/conv2d_example.json",
+  "workloads": "examples/workload_sets/resnet50_800x800x3.json",
+  "hardwares": "examples/hardwares_multi.json",
+  "out_root": "outputs/job_dse",
+  "plot_output": "outputs/job_dse/dse.png",
+  "objective": "latency",
+  "limit_mappings": 30,
+  "progress": true,
+  "eta_noc": 0.9,
+  "eta_sram": 0.9,
+  "overlap_policy": "dram_overlap",
+  "include_transfer_energy": true
+}

@@ -1,0 +1,25 @@
+{
+  "workloads": [
+    {
+      "id": "conv_small",
+      "type": "CONV2D",
+      "N": 1, "C": 32, "H": 56, "W": 56,
+      "K": 64, "R": 3, "S": 3,
+      "stride": 1, "padding": 1,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "gemm_mid",
+      "type": "GEMM",
+      "M": 512, "N": 512, "K": 512,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "mha_tiny",
+      "type": "MHA",
+      "B": 1, "H": 4, "S": 128, "D": 64,
+      "include_proj": true,
+      "dtype_bytes": 2
+    }
+  ]
+}

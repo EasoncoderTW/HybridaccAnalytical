@@ -599,3 +599,514 @@ def boxplot_latency_across_dirs(
     plt.close(fig)
 
     return {'count': len(data_lat), 'saved': bool(out), 'path': out or ''}
+
+
+# -------------- Roofline (OI vs Performance) --------------
+
+def roofline_across_dirs(
+    ir_dirs: List[str],
+    labels: Optional[List[str]] = None,
+    out: Optional[str] = None,
+    title: Optional[str] = None,
+    show: bool = False,
+    annotate: bool = True,
+    freq_hz: Optional[float] = None,  # 保留參數以相容，但本圖改為每 cycle，不使用頻率
+    clamp_points: bool = False,       # 新增：是否將點夾在 roofline 上（舊行為）
+    mark_exceed: bool = True,         # 新增：若不夾值，是否特別標示超出 roofline 的點
+):
+    """
+    Roofline：FLOP/cycle v.s. FLOP/Byte
+    - 每組硬體參數（每個資料夾）畫一條 roofline（y = min(P_peak, BW * OI)）。
+    - 該資料夾下的每個 workload 子資料夾各取最佳 mapping 畫一個點（顏色以硬體組區分）。
+
+    備註：
+    - P_peak 取自硬體 PE 數（total_pes），視為 1 PE = 1 FLOP/cycle（如需 1 MAC = 2 FLOPs，請於 IR 產生時調整 ops）。
+    - BW 使用 memory.bandwidth_bytes_per_cycle，單位 Byte/cycle。
+    - clamp_points=True 時維持舊行為（點不會高於 roofline）。
+    - clamp_points=False 時顯示實際 throughput（可能高於目前推估 roofline，提示 P/BW 模型或單位需校正）。
+    - mark_exceed=True 且未 clamp 時，超出點使用三角形 '^' 與紅色邊框標示。
+    """
+    try:
+        import matplotlib  # type: ignore
+        if not show:
+            matplotlib.use('Agg', force=True)
+        import matplotlib.pyplot as plt  # type: ignore
+        import numpy as np  # type: ignore
+    except Exception as e:
+        raise RuntimeError("matplotlib/numpy 載入失敗，請先安裝 matplotlib 與 numpy") from e
+
+    def _best_ir_in_dir(d: str) -> Optional[Dict]:
+        best_ir: Optional[Dict] = None
+        best_lat: Optional[float] = None
+        for root, _, files in os.walk(d):
+            for fn in files:
+                if not fn.endswith('.json') or fn in ('summary.json', 'agg_summary.json'):
+                    continue
+                p = os.path.join(root, fn)
+                ir = _load_ir(p)
+                if not ir:
+                    continue
+                perf = (ir.get('performance') or {})
+                lat = float(perf.get('latency_cycles', float('inf')))
+                if (best_lat is None) or (lat < best_lat):
+                    ir['__path__'] = p
+                    best_ir = ir; best_lat = lat
+        return best_ir
+
+    def _list_workload_dirs(root_dir: str) -> List[str]:
+        subs: List[str] = []
+        try:
+            for name in sorted(os.listdir(root_dir)):
+                p = os.path.join(root_dir, name)
+                if os.path.isdir(p):
+                    try:
+                        if any(fn.endswith('.json') for fn in os.listdir(p)):
+                            subs.append(p)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return subs if subs else [root_dir]
+
+    def _extract_hw_caps(ir: Dict) -> Tuple[float, float, str]:
+        hw = (ir.get('hardware') or {})
+        pa = (hw.get('pe_array') or {})
+        rows = pa.get('rows') or 0
+        cols = pa.get('cols') or 0
+        arrays = pa.get('arrays') or 0
+        total_pes = pa.get('total_pes') or (rows * cols * arrays)
+        comp_peak_ops_per_cyc = float(total_pes or 0)
+        mem = (hw.get('memory') or {})
+        bw_bytes_per_cyc = float(mem.get('bandwidth_bytes_per_cycle') or 0.0)
+        label = f"r{rows}c{cols}a{arrays}" if (rows and cols and arrays) else ''
+        return comp_peak_ops_per_cyc, bw_bytes_per_cyc, label
+
+    def _extract_oi_thr(ir: Dict) -> Tuple[float, float]:
+        wl = (ir.get('workload') or {})
+        ops = float(wl.get('ops') or 0.0)
+        traf = (ir.get('traffic') or {})
+        total_dram = float(traf.get('total_DRAM_bytes') or 0.0)
+        oi = (ops / total_dram) if total_dram > 0 else 0.0  # FLOP/Byte (以 DRAM bytes 為主)
+        thr_ops_per_cyc = float(((ir.get('performance') or {}).get('throughput_ops_per_cycle') or 0.0))
+        return oi, thr_ops_per_cyc
+
+    # 以「硬體組」分群，收集各自的 roofline 能力與其 workloads 點
+    groups = []  # [{ 'label': str, 'p': float, 'bw': float, 'points': [(oi, thr, wl_label), ...] }]
+    from tqdm import tqdm  # type: ignore
+    for i, d in tqdm(enumerate(ir_dirs), desc="Processing directories", total=len(ir_dirs)):
+        wl_dirs = _list_workload_dirs(d)
+        first_ir: Optional[Dict] = None
+        points: List[Tuple[float, float, str]] = []
+        for wdir in wl_dirs:
+            ir = _best_ir_in_dir(wdir)
+            if not ir:
+                continue
+            if first_ir is None:
+                first_ir = ir
+            oi, thr = _extract_oi_thr(ir)
+            wl_label = os.path.basename(wdir)
+            points.append((oi, thr, wl_label))
+        if first_ir and points:
+            p_peak, bw, auto_lab = _extract_hw_caps(first_ir)
+            lab = (labels[i] if labels and i < len(labels) and labels[i] else (auto_lab or os.path.basename(d)))
+            groups.append({'label': lab, 'p': p_peak, 'bw': bw, 'points': points})
+
+    if not groups:
+        raise FileNotFoundError(f"No IR files found in any of: {ir_dirs}")
+
+    # x 範圍：涵蓋所有點與各硬體 knee（P/BW）
+    xs_all = [x for g in groups for (x, _, _) in g['points']]
+    valid_x = [x for x in xs_all if x > 0]
+    x_min = min(valid_x) if valid_x else 1e-3
+    x_max = max(valid_x) if valid_x else 1e+3
+    for g in groups:
+        p, bw = g['p'], g['bw']
+        if p > 0 and bw > 0:
+            knee = p / bw
+            x_min = min(x_min, knee)
+            x_max = max(x_max, knee)
+    x_min = max(x_min * 0.5, 1e-6)
+    x_max = max(x_max * 2.0, x_min * 10)
+
+    try:
+        cmap = plt.get_cmap('tab10')
+    except Exception:
+        cmap = None
+
+    # 建立上下兩區的畫布：上半 2D、下半 3D
+    import matplotlib.gridspec as gridspec  # type: ignore
+    fig = plt.figure(figsize=(8.6, 15.6))
+    gs = gridspec.GridSpec(2, 1, height_ratios=[2, 2], hspace=0.5)
+
+    # -------- 上半：維持原 2D roofline + scatter --------
+    ax = fig.add_subplot(gs[0, 0])
+
+    eps = 1e-12
+    for i, g in enumerate(groups):
+        color = (cmap(i % 10) if cmap else None)
+        lab = g['label']; p = g['p']; bw = g['bw']
+        if p > 0 and bw > 0:
+            knee = p / (bw + eps)
+            xs1 = np.logspace(np.log10(x_min), np.log10(min(knee, x_max)), num=160)
+            ys1 = bw * xs1
+            ax.plot(xs1, ys1, linestyle='--', color=color, linewidth=1.2, alpha=0.9)
+            xs2 = np.logspace(np.log10(max(knee, x_min)), np.log10(x_max), num=160)
+            ys2 = np.full_like(xs2, p)
+            ax.plot(xs2, ys2, linestyle='-', color=color, linewidth=1.2, alpha=0.9,
+                    label=f"{lab}: P={p:.0f} FLOP/cycle, BW={bw:.1f} B/cycle")
+        # -------- 修改：點使用實際 throughput，非強制夾值 --------
+        for (x, y_val, _wl_lab) in g['points']:
+            roof_y = min(p if p > 0 else 0.0, bw * x if (bw > 0 and x > 0) else float('inf')) if (p > 0 and bw > 0) else float('inf')
+            exceed = (y_val > roof_y * 1.0000001) if (roof_y not in (0.0, float('inf'))) else False
+            if clamp_points and roof_y != float('inf'):
+                y_plot = min(y_val, roof_y)
+            else:
+                y_plot = y_val
+            # 標示方式：超出時可換 marker/edge
+            if exceed and (not clamp_points) and mark_exceed:
+                ax.scatter([x], [y_plot], color=color, s=i*2+36, alpha=0.72, linewidths=0.9,
+                           edgecolors='red', marker='^', zorder=6)
+            else:
+                ax.scatter([x], [y_plot], color=color, s=i*2+26, alpha=0.45, linewidths=0.6,
+                           edgecolors='black', marker='o', zorder=5)
+
+    ax.set_xscale('log'); ax.set_yscale('log')
+    ax.set_xlabel('Operational Intensity (FLOP/Byte)')
+    ax.set_ylabel('Performance (FLOP/cycle)')
+    ax.grid(True, which='both', linestyle='--', alpha=0.35)
+    if title:
+        ax.set_title(title + ' [roofline]')
+
+    # 圖例放在圖表之外（右側）
+    ax.legend(loc='center left', bbox_to_anchor=(1.02, 0.5), fontsize=8, framealpha=0.85, borderaxespad=0.0)
+
+    # -------- 下半：3D roofline（分層為不同硬體），workloads 用 scatter --------
+    ax3d = fig.add_subplot(gs[1, 0], projection='3d', box_aspect=(1.5, 1, 1))
+    ax3d.view_init(elev=10, azim=-120)
+
+    # 計算 z 軸上限：考慮實際 throughput（若未 clamp）與 roofline 上限
+    z_max = 0.0
+    for g in groups:
+        p = g['p']; bw = g['bw']
+        z_max = max(z_max, float(p))
+        for (x, y_val, _wl) in g['points']:
+            roof_val = min(p, bw * x) if (p > 0 and bw > 0) else y_val
+            if clamp_points:
+                z_max = max(z_max, float(roof_val))
+            else:
+                z_max = max(z_max, float(y_val), float(roof_val))
+    z_max = z_max * 1.1 if z_max > 0 else 1.0
+
+    for i, g in enumerate(groups):
+        color = (cmap(i % 10) if cmap else None)
+        lab = g['label']; p = g['p']; bw = g['bw']
+        layer_y = float(i)
+        if p > 0 and bw > 0:
+            knee = p / (bw + eps)
+            xs1 = np.log10(np.logspace(np.log10(x_min), np.log10(min(knee, x_max)), num=140))
+            ys1 = np.log10(bw * np.power(10, xs1))
+            ax3d.plot(xs1, np.full_like(xs1, layer_y), ys1, linestyle='--', color=color, linewidth=1.1, alpha=0.9)
+            xs2 = np.log10(np.logspace(np.log10(max(knee, x_min)), np.log10(x_max), num=140))
+            ys2 = np.full_like(xs2, np.log10(p))
+            ax3d.plot(xs2, np.full_like(xs2, layer_y), ys2, linestyle='-', color=color, linewidth=1.1, alpha=0.9)
+        # scatter points
+        for (x, y_val, _wl_lab) in g['points']:
+            if x <= 0 or y_val <= 0:
+                continue
+            roof_val = min(p, bw * x) if (p > 0 and bw > 0) else y_val
+            exceed = (y_val > roof_val * 1.0000001) if (p > 0 and bw > 0) else False
+            z_actual = np.log10(y_val)
+            z_roof = np.log10(roof_val) if roof_val > 0 else z_actual
+            z_plot = (min(z_actual, z_roof) if clamp_points else z_actual)
+            ec = 'red' if (exceed and not clamp_points and mark_exceed) else 'black'
+            mk = '^' if (exceed and not clamp_points and mark_exceed) else 'o'
+            ax3d.scatter(np.log10(x), layer_y, z_plot, color=color, alpha=0.55, edgecolors=ec,
+                         s=18 if mk == 'o' else 30, depthshade=True, linewidths=0.45, marker=mk)
+
+    ax3d.set_xlabel('OI (FLOP/Byte)', fontsize=12, labelpad=10)
+    ax3d.set_ylabel('Hardware cases', fontsize=12, labelpad=10)
+    ax3d.set_zlabel('FLOP/cycle', fontsize=12, labelpad=10)
+    ax3d.set_yticks(list(range(len(groups))))
+    ax3d.set_yticklabels([str(i) for i in range(len(groups))], fontsize=10)
+    ax3d.set_zlim(np.log10(max(1e-12, min(1.0, z_max*1e-3))), np.log10(z_max))
+    ax3d.set_xticks(np.log10([10**i for i in range(int(np.log10(x_min)), int(np.log10(x_max)) + 1)]))
+    ax3d.set_xticklabels([f"$10^{{{i}}}$" for i in range(int(np.log10(x_min)), int(np.log10(x_max)) + 1)], fontsize=10)
+    ax3d.set_zticks(np.log10([10**i for i in range(int(np.log10(1)), int(np.log10(z_max)) + 1)]))
+    ax3d.set_zticklabels([f"$10^{{{i}}}$" for i in range(int(np.log10(1)), int(np.log10(z_max)) + 1)], fontsize=10)
+
+    legend_elements = [
+        plt.Line2D([0], [0], color=(cmap(i % 10) if cmap else None), lw=1.5, label=f"{i}: {g['label']}")
+        for i, g in enumerate(groups)
+    ]
+    if (not clamp_points) and mark_exceed:
+        legend_elements.append(plt.Line2D([0], [0], marker='^', color='w', label='exceed roof',
+                                          markerfacecolor='gray', markeredgecolor='red', markersize=8, lw=0.0))
+    ax3d.legend(handles=legend_elements, loc='upper left', bbox_to_anchor=(1.05, 1.0), fontsize=10, framealpha=0.85)
+
+    fig.tight_layout()
+
+    if out:
+        os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
+        fig.savefig(out, dpi=170, bbox_inches='tight', pad_inches=0.08)
+    if show and not out:
+        plt.show()
+    plt.close(fig)
+
+    return {'count': sum(len(g['points']) for g in groups), 'saved': bool(out), 'path': out or ''}
+
+
+def roofline_multilevel_across_dirs(
+    ir_dirs: List[str],
+    labels: Optional[List[str]] = None,
+    out: Optional[str] = None,
+    title: Optional[str] = None,
+    show: bool = False,
+    annotate: bool = False,
+    clamp_points: bool = False,
+    mark_exceed: bool = True,
+    x_oi_source: Literal['dram','noc','sram','auto'] = 'dram',
+    ncols: int = 3,
+    use_effective_bw: bool = True,
+):
+    """
+    多層 Roofline（每硬體一個子圖）：同一子圖畫四條上限線
+    - Compute roof: y = P_peak
+    - DRAM roof:   y = BW_dram * OI_dram
+    - NoC roof:    y = BW_noc  * OI_x  （預設仍以 OI_dram 當 x；可改 x_oi_source='noc'）
+    - SRAM roof:   y = BW_sram * OI_x  （預設仍以 OI_dram 當 x；可改 x_oi_source='sram'）
+
+    x 軸 OI 來源可選：'dram' | 'noc' | 'sram' | 'auto'（auto 目前等同 dram）。
+    點不再強制壓到 roofline；若 clamp_points=True 才會夾值；超出者可紅框三角標示。
+    """
+    try:
+        import matplotlib  # type: ignore
+        if not show:
+            matplotlib.use('Agg', force=True)
+        import matplotlib.pyplot as plt  # type: ignore
+        import numpy as np  # type: ignore
+        import math  # type: ignore
+    except Exception as e:
+        raise RuntimeError("matplotlib/numpy 載入失敗，請先安裝 matplotlib 與 numpy") from e
+
+    # 掃描每個 workload 子資料夾中 latency 最小的 IR 當代表點
+    def _best_ir_in_dir(d: str) -> Optional[Dict]:
+        best_ir: Optional[Dict] = None
+        best_lat: Optional[float] = None
+        for root, _, files in os.walk(d):
+            for fn in files:
+                if not fn.endswith('.json') or fn in ('summary.json', 'agg_summary.json'):
+                    continue
+                p = os.path.join(root, fn)
+                ir = _load_ir(p)
+                if not ir:
+                    continue
+                perf = (ir.get('performance') or {})
+                lat = float(perf.get('latency_cycles', float('inf')))
+                if (best_lat is None) or (lat < best_lat):
+                    ir['__path__'] = p
+                    best_ir = ir; best_lat = lat
+        return best_ir
+
+    def _list_workload_dirs(root_dir: str) -> List[str]:
+        subs: List[str] = []
+        try:
+            for name in sorted(os.listdir(root_dir)):
+                p = os.path.join(root_dir, name)
+                if os.path.isdir(p):
+                    try:
+                        if any(fn.endswith('.json') for fn in os.listdir(p)):
+                            subs.append(p)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return subs if subs else [root_dir]
+
+    def _extract_caps_and_bws(ir: Dict) -> Tuple[float, float, float, float, str]:
+        hw = (ir.get('hardware') or {})
+        pa = (hw.get('pe_array') or {})
+        rows = pa.get('rows') or 0; cols = pa.get('cols') or 0; arrays = pa.get('arrays') or 0
+        total_pes = pa.get('total_pes') or (rows * cols * arrays)
+        p_peak = float(total_pes or 0)
+        mem = (hw.get('memory') or {})
+        dram_bw = float(mem.get('bandwidth_bytes_per_cycle') or mem.get('dram_bandwidth_bytes_per_cycle') or 0.0)
+        # 嘗試抓 SRAM 峰值
+        sram_bw = float(mem.get('sram_bandwidth_bytes_per_cycle') or mem.get('sram_bytes_per_cycle') or 0.0)
+        # 嘗試抓 NoC 峰值
+        noc_obj = (hw.get('noc') or {})
+        noc_bw = float(noc_obj.get('bandwidth_bytes_per_cycle') or noc_obj.get('bytes_per_cycle') or 0.0)
+        label = f"r{rows}c{cols}a{arrays}" if (rows and cols and arrays) else ''
+
+        # 若要求可用有效頻寬做回退
+        if use_effective_bw:
+            perf = (ir.get('performance') or {})
+            eff = (perf.get('effective_bandwidth') or {})
+            noc_eff = float(eff.get('noc_effective_bytes_per_cycle') or eff.get('noc_per_array_bytes_per_cycle') or 0.0)
+            sram_eff = float(eff.get('sram_effective_bytes_per_cycle') or eff.get('sram_per_array_bytes_per_cycle') or 0.0)
+            noc_bw = noc_bw or noc_eff
+            sram_bw = sram_bw or sram_eff
+            # 最後手段：traffic / cycles 估計
+            traf = (ir.get('traffic') or {})
+            if (not noc_bw) and perf.get('noc_cycles'):
+                noc_cycles = float(perf.get('noc_cycles') or 0.0)
+                total_noc = float(traf.get('total_NoC_bytes') or 0.0)
+                if noc_cycles > 0:
+                    noc_bw = total_noc / noc_cycles
+            if (not sram_bw) and perf.get('sram_cycles'):
+                sram_cycles = float(perf.get('sram_cycles') or 0.0)
+                total_sram = float(traf.get('total_SRAM_read_bytes') or 0.0) + float(traf.get('total_SRAM_write_bytes') or 0.0)
+                if sram_cycles > 0:
+                    sram_bw = total_sram / sram_cycles
+        return p_peak, float(dram_bw), float(noc_bw), float(sram_bw), label
+
+    def _extract_ois_and_thr(ir: Dict) -> Tuple[float, float, float, float, str]:
+        wl = (ir.get('workload') or {})
+        ops = float(wl.get('ops') or 0.0)
+        traf = (ir.get('traffic') or {})
+        dram_b = float(traf.get('total_DRAM_bytes') or 0.0)
+        noc_b = float(traf.get('total_NoC_bytes') or 0.0)
+        sram_b = float(traf.get('total_SRAM_read_bytes') or 0.0) + float(traf.get('total_SRAM_write_bytes') or 0.0)
+        oi_dram = (ops / dram_b) if dram_b > 0 else 0.0
+        oi_noc = (ops / noc_b) if noc_b > 0 else 0.0
+        oi_sram = (ops / sram_b) if sram_b > 0 else 0.0
+        thr = float(((ir.get('performance') or {}).get('throughput_ops_per_cycle') or 0.0))
+        wl_label = os.path.basename(os.path.dirname(ir.get('__path__', ''))) or (ir.get('mapping_id') or 'workload')
+        return oi_dram, oi_noc, oi_sram, thr, wl_label
+
+    # 收集每個硬體群的上限與點
+    groups = []  # [{'label', 'p', 'bw_dram','bw_noc','bw_sram','points':[(oi_d,oi_n,oi_s,thr,wl), ...]}]
+    for i, d in enumerate(ir_dirs):
+        wl_dirs = _list_workload_dirs(d)
+        first_ir: Optional[Dict] = None
+        pts: List[Tuple[float,float,float,float,str]] = []
+        for wdir in wl_dirs:
+            ir = _best_ir_in_dir(wdir)
+            if not ir:
+                continue
+            if first_ir is None:
+                first_ir = ir
+            oi_d, oi_n, oi_s, thr, wl_lab = _extract_ois_and_thr(ir)
+            pts.append((oi_d, oi_n, oi_s, thr, wl_lab))
+        if first_ir and pts:
+            p, bw_d, bw_n, bw_s, auto_lab = _extract_caps_and_bws(first_ir)
+            lab = (labels[i] if labels and i < len(labels) and labels[i] else (auto_lab or os.path.basename(d)))
+            groups.append({'label': lab, 'p': p, 'bw_dram': bw_d, 'bw_noc': bw_n, 'bw_sram': bw_s, 'points': pts})
+
+    if not groups:
+        raise FileNotFoundError(f"No IR files found in any of: {ir_dirs}")
+
+    # 排版：每個硬體一個子圖
+    n = len(groups)
+    ncols = max(1, int(ncols))
+    nrows = (n + ncols - 1) // ncols
+
+    try:
+        cmap = plt.get_cmap('tab10')
+    except Exception:
+        cmap = None
+
+    colors = {
+        'compute': '#7f7f7f',
+        'dram': '#1f77b4',
+        'noc': '#ff7f0e',
+        'sram': '#2ca02c',
+    }
+
+    fig, axes = plt.subplots(nrows=nrows, ncols=ncols, figsize=(min(12, 4*ncols), max(3.2*nrows, 4.0)), squeeze=False)
+
+    # 依參數選擇 x 軸 OI 來源
+    def _pick_x(oi_d, oi_n, oi_s):
+        src = x_oi_source
+        if src == 'auto':
+            src = 'dram'
+        return oi_d if src=='dram' else (oi_n if src=='noc' else oi_s)
+
+    # 繪製每個子圖
+    for idx, g in enumerate(groups):
+        r = idx // ncols; c = idx % ncols
+        ax = axes[r][c]
+        p = g['p']; bw_d = g['bw_dram']; bw_n = g['bw_noc']; bw_s = g['bw_sram']
+
+        # 收集 x 範圍
+        xs = []
+        for (oi_d, oi_n, oi_s, thr, wl) in g['points']:
+            x = _pick_x(oi_d, oi_n, oi_s)
+            if x > 0:
+                xs.append(x)
+        # knee 值也納入 x 範圍（避免線段被截斷）
+        knees = []
+        for bw in [bw_d, bw_n, bw_s]:
+            if (bw or 0.0) > 0 and p > 0:
+                knees.append(p / bw)
+        xs_all = xs + knees
+        if not xs_all:
+            xs_all = [1e-3, 1e3]
+        x_min = max(min(xs_all) * 0.5, 1e-6)
+        x_max = max(max(xs_all) * 2.0, x_min * 10)
+
+        # 畫 rooflines
+        ax.set_xscale('log'); ax.set_yscale('log')
+        # compute roof
+        ax.plot([x_min, x_max], [p, p], color=colors['compute'], linestyle='-', linewidth=1.2, alpha=0.9, label='Compute peak')
+        # memory roofs
+        def _plot_mem_roof(bw: float, color: str, name: str):
+            if (bw or 0.0) <= 0:
+                return
+            xs1 = np.logspace(np.log10(x_min), np.log10(x_max), num=160)
+            ys1 = bw * xs1
+            ax.plot(xs1, ys1, color=color, linestyle='--', linewidth=1.2, alpha=0.9, label=f"{name} BW")
+        _plot_mem_roof(bw_d, colors['dram'], 'DRAM')
+        _plot_mem_roof(bw_n, colors['noc'], 'NoC')
+        _plot_mem_roof(bw_s, colors['sram'], 'SRAM')
+
+        # 畫散點
+        for (oi_d, oi_n, oi_s, thr, wl) in g['points']:
+            x = _pick_x(oi_d, oi_n, oi_s)
+            if x <= 0 or thr <= 0:
+                continue
+            candidates = []
+            candidates.append(p if p > 0 else float('inf'))
+            if (bw_d or 0.0) > 0:
+                candidates.append(bw_d * x)
+            if (bw_n or 0.0) > 0:
+                candidates.append(bw_n * x)
+            if (bw_s or 0.0) > 0:
+                candidates.append(bw_s * x)
+            roof_min = min(candidates) if candidates else float('inf')
+            exceed = (thr > roof_min * 1.0000001) if math.isfinite(roof_min) else False
+            y_plot = (min(thr, roof_min) if (clamp_points and math.isfinite(roof_min)) else thr)
+            if exceed and (not clamp_points) and mark_exceed:
+                ax.scatter([x], [y_plot], color='#444444', s=34, alpha=0.8, linewidths=0.9,
+                           edgecolors='red', marker='^', zorder=6)
+            else:
+                ax.scatter([x], [y_plot], color='#444444', s=26, alpha=0.55, linewidths=0.6,
+                           edgecolors='black', marker='o', zorder=5)
+            if annotate:
+                ax.annotate(wl, (x, y_plot), textcoords='offset points', xytext=(5, 3), fontsize=7, alpha=0.85)
+
+        ax.set_title(f"{g['label']}")
+        ax.set_xlabel(f"OI ({x_oi_source.upper() if x_oi_source!='auto' else 'DRAM'}) [ops/Byte]")
+        ax.set_ylabel("Performance (ops/cycle)")
+        ax.grid(True, which='both', linestyle='--', alpha=0.35)
+        # 只畫一次圖例，放在每行最後一個子圖右側
+        if (c == ncols - 1) or (idx == n - 1):
+            ax.legend(loc='upper left', bbox_to_anchor=(1.02, 1.02), fontsize=8, framealpha=0.85)
+
+    # 移除多餘空白子圖
+    for k in range(n, nrows * ncols):
+        r = k // ncols; c = k % ncols
+        fig.delaxes(axes[r][c])
+
+    if title:
+        fig.suptitle(title, y=0.995)
+    fig.tight_layout(rect=[0, 0, 0.98, 0.98])
+
+    if out:
+        os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
+        fig.savefig(out, dpi=170, bbox_inches='tight', pad_inches=0.08)
+    if show and not out:
+        plt.show()
+    plt.close(fig)
+
+    total_points = sum(len(g['points']) for g in groups)
+    return {'count': total_points, 'saved': bool(out), 'path': out or ''}

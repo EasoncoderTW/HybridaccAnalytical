@@ -66,31 +66,43 @@ class GEMMWorkload(Workload):
 
 @dataclass
 class MHAWorkload(Workload):
+    # Cross-/Self-Attention 通用：S_q 與 S_k 可不同；自注意力時 S_q=S_k
     B: int  # batch
     H: int  # heads
-    S: int  # sequence length (Q,K,V length)
+    S_q: int  # query length
+    S_k: int  # key/value length
     D: int  # head dimension
     dtype_bytes: int = 2
-    include_proj: bool = False  # 是否包含 QKV/輸出線性投影
+    include_proj: bool = False  # 是否包含 Q/K/V/輸出線性投影
     def __post_init__(self): self.workload_type = WorkloadType.MHA
     def ops(self) -> int:
-        # QK^T: B*H*S*(S*D) *2(mac) => 2*B*H*S*S*D
-        # softmax approx: B*H*S*S (忽略 exp/log 常數)
-        # Attn*V: B*H*S*(S*D)*2 => 2*B*H*S*S*D
-        base = 4 * self.B * self.H * self.S * self.S * self.D + self.B * self.H * self.S * self.S
+        # QK^T: 2 * B*H*S_q*S_k*D
+        # softmax 近似: B*H*S_q*S_k
+        # Attn*V: 2 * B*H*S_q*S_k*D
+        base = 4 * self.B * self.H * self.S_q * self.S_k * self.D + self.B * self.H * self.S_q * self.S_k
         if self.include_proj:
-            # Q,K,V linear projections + output: 4 * (B*S*H*D*D_proj) 假設 D_proj = D 簡化 -> 4*B*S*H*D*D
-            base += 4 * self.B * self.H * self.S * self.D * self.D * 2  # 乘加 => *2
+            # Q,K,V linear projections + output: 4 * (B*seq*H*D*D) 以 MAC 計，乘加 => *2
+            # 其中 seq 分別為 S_q (Q/Out) 與 S_k (K/V)
+            base += 2 * ( # 兩次乘加
+                (self.B * self.H * self.S_q * self.D * self.D) * 2  # Q + Out 各一
+                + (self.B * self.H * self.S_k * self.D * self.D) * 2  # K + V 各一
+            )
         return base
     def footprint_bytes(self) -> Dict[str,int]:
-        q = self.B * self.H * self.S * self.D * self.dtype_bytes
-        k = q; v = q
-        out = q  # 簡化 output 同 shape
-        attn = self.B * self.H * self.S * self.S * self.dtype_bytes  # 注意力矩陣
+        # 近似：Q: B*H*S_q*D, K/V: 各 B*H*S_k*D, Attn: B*H*S_q*S_k, Output: B*H*S_q*D
+        q = self.B * self.H * self.S_q * self.D * self.dtype_bytes
+        k = self.B * self.H * self.S_k * self.D * self.dtype_bytes
+        v = k
+        out = q
+        attn = self.B * self.H * self.S_q * self.S_k * self.dtype_bytes
         return {"Q": q, "K": k, "V": v, "Attn": attn, "Output": out}
     def loop_nest(self) -> List[str]:
         # 兩層 sequence (query,pos) * (key,pos)
         return ["B","H","S_q","S_k","D"]
+    # 相容舊欄位：提供 S 屬性（預設回傳 S_q）。
+    @property
+    def S(self) -> int:
+        return self.S_q
 
 # ---------------------------------------------------------------------------
 # Hardware / memory / interconnect
@@ -100,6 +112,8 @@ class PEArrayConfig:
     rows: int
     cols: int
     arrays: int
+    macs_per_pe_per_cycle: int = 4  # 新增: 可配置每 PE 每 cycle MAC 數
+    pipeline_eff: float = 0.8       # 新增: 可配置 pipeline 效率
     def total_pes(self) -> int: return self.rows * self.cols * self.arrays
 
 @dataclass
@@ -112,8 +126,8 @@ class PortBandwidth:
 class MemoryConfig:
     onchip_bytes: int
     offchip_bytes: int
-    bandwidth_bytes_per_cycle: int  # 舊版共用帶寬（仍保留相容性）
-    # 新增：可選分離欄位（若未提供則由上列欄位與 0 作為預設）
+    bandwidth_bytes_per_cycle: int = 0  # legacy aggregate BW (kept for backward compatibility)
+    onchip_bandwidth_bytes_per_cycle: int = 0
     offchip_bandwidth_bytes_per_cycle: int = 0
     onchip_latency_cycles: int = 0
     offchip_latency_cycles: int = 0
@@ -122,8 +136,19 @@ class MemoryConfig:
 class NoCConfig:
     bandwidth_bytes_per_cycle: int
     latency_cycles: int
-    support_multicast: bool = True
-    # support_broadcast 已移除
+
+@dataclass
+class NonLinearUnitConfig:
+    parallel_entries: int
+    latency_per_entry: int
+    # 產能報告: 每 row 估計 cycles = ceil(S / parallel_entries)*latency_per_entry
+
+@dataclass
+class PerfTuningConfig:
+    eta_noc_parallel: float = 0.9
+    eta_sram_parallel: float = 0.9
+    overlap_policy: str = 'dram_plus_max'  # 'serial_all' | 'dram_plus_max' | 'max_all'
+    include_transfer_energy: bool = True
 
 @dataclass
 class HardwareConfig:
@@ -131,6 +156,8 @@ class HardwareConfig:
     ports: PortBandwidth
     memory: MemoryConfig
     noc: NoCConfig
+    non_linear: NonLinearUnitConfig | None = None  # 新增: softmax / exp 等非線性單元
+    perf: PerfTuningConfig | None = None           # 新增: 性能調校參數
 
 # ---------------------------------------------------------------------------
 # Mapping related
@@ -163,6 +190,7 @@ class TilingStrategy:
     def full_size_dict(self) -> Dict[str,int]:
         return {d.name: d.full for d in self.dims}
     def num_tiles_dict(self) -> Dict[str,int]:
+        # 修正：回傳所有維度的 num_tiles 對應
         return {d.name: d.num_tiles for d in self.dims}
     def total_tiles(self) -> int:
         t = 1
@@ -238,4 +266,6 @@ class EstimationResult:
     energy_pJ: float
     area_mm2: float
     utilization: float
+    compute_cycles: int = 0  # 新增: 純計算週期
+    memory_cycles: int = 0   # 新增: 記憶體週期 (DRAM+NoC)
     details: Dict[str, float] = field(default_factory=dict)

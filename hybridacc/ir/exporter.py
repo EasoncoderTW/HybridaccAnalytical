@@ -3,7 +3,7 @@ from typing import Dict, Any
 from ..core.types import MappingStrategy, HardwareConfig, EstimationResult, WorkloadType, Conv2DWorkload, GEMMWorkload, MHAWorkload
 from ..analysis.memory_traffic import MemoryTrafficEstimator
 
-IR_VERSION = "0.2"
+IR_VERSION = "0.3"
 
 def workload_section(mapping: MappingStrategy) -> Dict[str, Any]:
     wl = mapping.workload
@@ -22,13 +22,19 @@ def workload_section(mapping: MappingStrategy) -> Dict[str, Any]:
     elif isinstance(wl, GEMMWorkload):
         base['shape'] = {'M': wl.M, 'N': wl.N, 'K': wl.K}
     elif isinstance(wl, MHAWorkload):
-        base['shape'] = {'B': wl.B, 'H': wl.H, 'S': wl.S, 'D': wl.D, 'include_proj': wl.include_proj}
+        # 同時輸出 S_q 與 S_k，並保留相容欄位 S（=S_q）
+        base['shape'] = {
+            'B': wl.B, 'H': wl.H,
+            'S_q': wl.S_q, 'S_k': wl.S_k, 'S': wl.S,
+            'D': wl.D,
+            'include_proj': wl.include_proj
+        }
     else:
         base['shape'] = {}
     return base
 
 def hardware_section(hw: HardwareConfig) -> Dict[str, Any]:
-    return {
+    base = {
         'pe_array': {
             'rows': hw.pe_array.rows,
             'cols': hw.pe_array.cols,
@@ -42,10 +48,17 @@ def hardware_section(hw: HardwareConfig) -> Dict[str, Any]:
         },
         'noc': {
             'bandwidth_bytes_per_cycle': hw.noc.bandwidth_bytes_per_cycle,
-            'latency_cycles': hw.noc.latency_cycles,
-            'multicast': hw.noc.support_multicast
+            'latency_cycles': hw.noc.latency_cycles
         }
     }
+    if getattr(hw, 'perf', None):
+        base['perf'] = {
+            'eta_noc_parallel': hw.perf.eta_noc_parallel,
+            'eta_sram_parallel': hw.perf.eta_sram_parallel,
+            'overlap_policy': hw.perf.overlap_policy,
+            'include_transfer_energy': hw.perf.include_transfer_energy
+        }
+    return base
 
 def tiling_section(mapping: MappingStrategy) -> Dict[str, Any]:
     dims_detail = {d.name: {'full': d.full, 'tile': d.tile, 'num_tiles': d.num_tiles} for d in mapping.tiling.dims}
@@ -100,48 +113,68 @@ def schedule_section(mapping: MappingStrategy) -> Dict[str, Any]:
         ]
     }
 
-def traffic_sections(mapping: MappingStrategy) -> Dict[str, Any]:
-    t = MemoryTrafficEstimator.estimate(mapping)
-    return {
-        'memory_tiles': {
-            'input_bytes': t['input_tile_bytes'],
-            'weight_bytes': t['weight_tile_bytes'],
-            'output_bytes': t['output_tile_bytes'],
-            'psum_bytes': t['psum_tile_bytes']
-        },
-        'traffic': {
-            'offchip_bytes': t['bytes_offchip'],
-            'noc_bytes': t['bytes_noc'],
-            'sram_read_bytes': t['bytes_sram_read'],
-            'sram_write_bytes': t['bytes_sram_write'],
-            'weight_broadcast_factor': t['weight_broadcast_factor'],
-            'total_offchip_bytes': t.get('total_offchip_bytes', t['bytes_offchip']),
-            'total_noc_bytes': t.get('total_noc_bytes', t['bytes_noc']),
-            'total_sram_read_bytes': t.get('total_sram_read_bytes', t['bytes_sram_read']),
-            'total_sram_write_bytes': t.get('total_sram_write_bytes', t['bytes_sram_write']),
-            'double_buffer': t.get('double_buffer', True),
-            'overlap_load_store_ratio': t.get('overlap_load_store_ratio', 0.8),
-            'reuse_pe': t.get('reuse_pe'),
-            'reuse_array': t.get('reuse_array'),
-            'reuse_effective': t.get('reuse_effective')
-        }
-    }
+# 更新：優先使用 EstimationResult 中已有的 traffic
+
+def traffic_section(mapping: MappingStrategy, est: EstimationResult) -> Dict[str, Any]:
+    pre = est.details.get('traffic') if hasattr(est, 'details') else None
+    if isinstance(pre, dict) and pre:
+        return pre
+    return MemoryTrafficEstimator.estimate(mapping)
 
 def performance_section(est: EstimationResult) -> Dict[str, Any]:
-    return {
+    perf = {
         'latency_cycles': est.latency_cycles,
         'throughput_ops_per_cycle': est.throughput_ops_per_cycle,
         'energy_pJ': est.energy_pJ,
         'area_mm2': est.area_mm2,
-        'mac_util': est.utilization
+        'mac_util': est.utilization,
+        'compute_cycles': est.compute_cycles,
+        'memory_cycles': est.memory_cycles,
     }
+    d = est.details
+    # 新增: 記憶體子元件週期 & 重疊策略
+    if 'dram_cycles' in d: perf['dram_cycles'] = d['dram_cycles']
+    if 'noc_cycles' in d: perf['noc_cycles'] = d['noc_cycles']
+    if 'sram_cycles' in d: perf['sram_cycles'] = d['sram_cycles']
+    if 'memory_overlap_policy' in d: perf['memory_overlap_policy'] = d['memory_overlap_policy']
+    # 新增: 有效頻寬資訊
+    bw_info = {}
+    if 'effective_noc_bw_bytes_per_cycle' in d: bw_info['noc_effective_bytes_per_cycle'] = d['effective_noc_bw_bytes_per_cycle']
+    if 'effective_sram_bw_bytes_per_cycle' in d: bw_info['sram_effective_bytes_per_cycle'] = d['effective_sram_bw_bytes_per_cycle']
+    if 'per_array_noc_bw' in d: bw_info['noc_per_array_bytes_per_cycle'] = d['per_array_noc_bw']
+    if 'per_array_sram_bw' in d: bw_info['sram_per_array_bytes_per_cycle'] = d['per_array_sram_bw']
+    if bw_info: perf['effective_bandwidth'] = bw_info
+    # 新增: 平行效率
+    if 'eta_noc_parallel' in d or 'eta_sram_parallel' in d:
+        perf['parallel_efficiency'] = {
+            'eta_noc_parallel': d.get('eta_noc_parallel'),
+            'eta_sram_parallel': d.get('eta_sram_parallel'),
+            'noc_parallel_arrays_used': d.get('noc_parallel_arrays_used')
+        }
+    # 新增: 能量細分（NOC transfer）
+    energy_info = {}
+    if 'energy_mac_pJ' in d: energy_info['mac'] = d['energy_mac_pJ']
+    if 'energy_dram_pJ' in d: energy_info['dram'] = d['energy_dram_pJ']
+    if 'energy_sram_pJ' in d: energy_info['sram'] = d['energy_sram_pJ']
+    if 'energy_noc_pJ' in d: energy_info['noc_total'] = d['energy_noc_pJ']
+    if 'energy_noc_main_pJ' in d: energy_info['noc_main'] = d['energy_noc_main_pJ']
+    if 'energy_noc_transfer_pJ' in d: energy_info['noc_transfer'] = d['energy_noc_transfer_pJ']
+    if energy_info: perf['energy_breakdown'] = energy_info
+    if 'memory_cycles_breakdown' in d:
+        perf['memory_cycles_breakdown'] = d['memory_cycles_breakdown']
+    return perf
 
-def derived_section(est: EstimationResult, ops: int) -> Dict[str, Any]:
+# 新增: 傳入 traffic 以計算運算密度 (flops/byte)。目前以 ops 直接視為 flops (若 conv2d ops 代表 MAC, 則此值為 MAC/byte)。
+
+def derived_section(est: EstimationResult, ops: int, traffic: Dict[str,Any]) -> Dict[str, Any]:
     energy_per_op = est.energy_pJ / ops if ops else 0.0
     ops_per_mm2 = ops / est.area_mm2 if est.area_mm2 else 0.0
+    total_dram = traffic.get('total_DRAM_bytes', 0.0) or 0.0
+    flops_per_byte = ops / total_dram if total_dram else 0.0
     return {
         'energy_per_op_pJ': energy_per_op,
-        'ops_per_mm2': ops_per_mm2
+        'ops_per_mm2': ops_per_mm2,
+        'flops_per_byte': flops_per_byte
     }
 
 def compute_checksum(ir_obj: Dict[str,Any]) -> str:
@@ -151,111 +184,53 @@ def compute_checksum(ir_obj: Dict[str,Any]) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()
 
 def pe_binding_summary(mapping: MappingStrategy):
-    """
-    Generate a summary of PE (Processing Element) bindings based on the given mapping strategy.
-
-    Args:
-        mapping (MappingStrategy): The mapping strategy object containing spatial and tiling information.
-
-    Returns:
-        dict: A dictionary containing the following keys:
-            - 'total_pe_rows' (int): Total number of PE rows derived from the spatial mapping.
-            - 'total_pe_cols' (int): Total number of PE columns derived from the spatial mapping.
-            - 'total_pe_arrays' (int): Total number of PE arrays derived from the spatial mapping.
-            - 'listed' (list): A list of compact strings, each encoding one PE binding as
-              "r{r}_c{c}_a{a}:{Wid},{Iid},{Oid}".
-            - 'truncated' (bool): Always False (no limit applied).
-
-    Notes:
-        - The function supports different workload types ('GEMM', 'CONV2D', 'MHA') and derives heuristic IDs
-          for weight, input, and output references based on the workload type and tile sizes.
-        - If the workload type is not recognized, default identifiers ('W', 'I', 'O') are used.
-        - No truncation is applied.
-    """
     sm = mapping.spatial
-    pe_rows = sum(v[0] for v in sm.pe_assignment.values()) or 1
-    pe_cols = sum(v[1] for v in sm.pe_assignment.values()) or 1
-    pe_arrays = sum(v[2] for v in sm.pe_assignment.values()) or 1
-    entries = []
-    # Derive tile sizes
-    tile_sizes = mapping.tiling.tile_size_dict()
-    wl_type = mapping.workload.workload_type.name
-    for a in range(pe_arrays):
-        for r in range(pe_rows):
-            for c in range(pe_cols):
-                # Heuristic IDs
-                if wl_type == 'GEMM':
-                    m_tile = tile_sizes.get('M')
-                    n_tile = tile_sizes.get('N')
-                    k_tile = tile_sizes.get('K')
-                    weight_id = f"B_Nblk{c}" if n_tile else 'B'
-                    input_id = f"A_Mblk{r}" if m_tile else 'A'
-                    output_id = f"C_M{r}_N{c}"
-                elif wl_type == 'CONV2D':
-                    # Refined labeling per mapper Ho/K arrays parallel
-                    wl = mapping.workload
-                    Kt = tile_sizes.get('K', 0) or 0
-                    Ho_t = tile_sizes.get('Ho', 0) or 0
-                    # Compute number of K tiles to decide if K grouping applies
-                    K_tiles = math.ceil(wl.K / Kt) if Kt else 1
-                    rows_used = pe_rows
-                    cols_used = pe_cols
-                    apar = (mapping.metadata or {}).get('arrays_parallel', None)
-                    # Spatial input height index with stride
-                    stride = (mapping.metadata or {}).get('i_sp_stride', 1)
-                    sp_idx = (r % max(1, wl.R)) + c * stride + (r // max(1, wl.R)) * cols_used * stride
-                    # 若 arrays 沿 Ho 並行，跨 array 累計 I_sp（不從 0 開始）
-                    row_sets = (rows_used // max(1, wl.R))
-                    if apar == 'Ho':
-                        sp_idx += a * stride * (row_sets * cols_used)
-                    # K group index: constant within an array
-                    if apar == 'K':
-                        kgrp = a
-                    else:
-                        kgrp = 0
-                    # Build labels
-                    rmod = r % max(1, wl.R)
-                    weight_id = f"W{rmod}_Kgrp{kgrp}" if K_tiles > 1 else f"W{rmod}"
-                    input_id = f"I_sp{sp_idx}" if Ho_t else 'I'
-                    # O_sp 在 pe_set 中累加成同一個 Ho -> 垂直 R 個 PE 應相同
-                    o_sp_idx = (r // max(1, wl.R)) * cols_used + c
-                    # 若 arrays 沿 Ho 並行，跨 array 累計 O_sp
-                    if apar == 'Ho':
-                        o_sp_idx += a * (row_sets * cols_used)
-                    output_id = f"O_sp{o_sp_idx}" + (f"_K{kgrp}" if K_tiles > 1 else "")
-                elif wl_type == 'MHA':
-                    s_tile = tile_sizes.get('S')
-                    d_tile = tile_sizes.get('D')
-                    h_tile = tile_sizes.get('H')
-                    weight_id = f"K_head{a}" if h_tile else 'K'
-                    input_id = f"Q_row{r}" if s_tile else 'Q'
-                    output_id = f"O_row{r}_col{c}"
-                else:
-                    weight_id = 'W'; input_id='I'; output_id='O'
-                entries.append(f"r{r}_c{c}_a{a}:{weight_id},{input_id},{output_id}")
+    rows = sum(v[0] for v in sm.pe_assignment.values()) or 1
+    cols = sum(v[1] for v in sm.pe_assignment.values()) or 1
+    arrays = sum(v[2] for v in sm.pe_assignment.values()) or 1
+    tile = mapping.tiling.tile_size_dict()
+    wl = mapping.workload
+    if wl.workload_type == WorkloadType.CONV2D:
+        assert isinstance(wl, Conv2DWorkload)
+        Wt = (tile.get('K',1) * tile.get('C',1) * wl.R * wl.S)
+        It = (tile.get('C',1) * tile.get('Ho',1) * tile.get('Wo',1))
+        Ot = (tile.get('K',1) * tile.get('Ho',1) * tile.get('Wo',1))
+        summary = f"r{rows}_c{cols}_a{arrays}_W{Wt}_I{It}_O{Ot}"
+        tiles_detail = {'weight_elems': Wt, 'input_elems': It, 'output_elems': Ot}
+    elif wl.workload_type == WorkloadType.GEMM:
+        Mt = tile.get('M',1); Nt = tile.get('N',1); Kt = tile.get('K',1)
+        summary = f"r{rows}_c{cols}_a{arrays}_M{Mt}_N{Nt}_K{Kt}"
+        tiles_detail = {'M_tile': Mt, 'N_tile': Nt, 'K_tile': Kt}
+    elif wl.workload_type == WorkloadType.MHA:
+        St = tile.get('S',1); Dt = tile.get('D',1); Ht = tile.get('H',1)
+        summary = f"r{rows}_c{cols}_a{arrays}_S{St}_D{Dt}_H{Ht}"
+        tiles_detail = {'S_tile': St, 'D_tile': Dt, 'H_tile': Ht}
+    else:
+        summary = f"r{rows}_c{cols}_a{arrays}"
+        tiles_detail = {}
     return {
-        'total_pe_rows': pe_rows,
-        'total_pe_cols': pe_cols,
-        'total_pe_arrays': pe_arrays,
-        'listed': entries,
-        'truncated': False
+        'summary': summary,
+        'rows': rows,
+        'cols': cols,
+        'arrays': arrays,
+        'tiles': tiles_detail
     }
 
 def mapping_to_ir(mapping: MappingStrategy, hw: HardwareConfig, est: EstimationResult) -> Dict[str, Any]:
     ops = mapping.workload.ops()
-    tsec = traffic_sections(mapping)
+    tsec = traffic_section(mapping, est)
     ir: Dict[str, Any] = {
         'ir_version': IR_VERSION,
         'mapping_id': mapping.id,
         'workload': workload_section(mapping),
         'hardware': hardware_section(hw),
         'tiling': tiling_section(mapping),
-        'mapping_metadata': mapping.metadata,  # 新增 metadata 直接暴露
+        'mapping_metadata': mapping.metadata,
         'spatial': spatial_section(mapping),
         'schedule': schedule_section(mapping),
-        **tsec,
+        'traffic': tsec,
         'performance': performance_section(est),
-        'derived': derived_section(est, ops),
+        'derived': derived_section(est, ops, tsec),
         'pe_bindings_summary': pe_binding_summary(mapping)
     }
     checksum = compute_checksum(ir)
@@ -263,8 +238,8 @@ def mapping_to_ir(mapping: MappingStrategy, hw: HardwareConfig, est: EstimationR
         'generated_at_unix': int(time.time()),
         'producer': 'HybridAccAnalytical',
         'schema_version': IR_VERSION,
-        'compatible_min': '0.2',
-        'compatible_max': '0.2',
+        'compatible_min': IR_VERSION,
+        'compatible_max': IR_VERSION,
         'checksum_sha1': checksum
     }
     return ir

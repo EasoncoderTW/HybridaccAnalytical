@@ -33,10 +33,10 @@
     "tiling",
     "spatial",
     "schedule",
-    "memory_tiles",
     "traffic",
     "performance",
     "derived",
+    "pe_bindings_summary",
     "meta"
   ],
   "properties": {
@@ -53,7 +53,26 @@
       },
       "additionalProperties": true
     },
-    "hardware": {"type": "object", "additionalProperties": true},
+    "hardware": {
+      "type": "object",
+      "properties": {
+        "pe_array": {"type": "object", "additionalProperties": true},
+        "memory": {"type": "object", "additionalProperties": true},
+        "noc": {"type": "object", "additionalProperties": true},
+        "perf": {
+          "type": "object",
+          "required": ["eta_noc_parallel","eta_sram_parallel","overlap_policy","include_transfer_energy"],
+          "properties": {
+            "eta_noc_parallel": {"type": "number", "minimum": 0},
+            "eta_sram_parallel": {"type": "number", "minimum": 0},
+            "overlap_policy": {"type": "string"},
+            "include_transfer_energy": {"type": "boolean"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": true
+    },
     "tiling": {
       "type": "object",
       "required": ["dimensions"],
@@ -81,61 +100,92 @@
       },
       "additionalProperties": true
     },
-    "memory_tiles": {
-      "type": "object",
-      "required": ["input_bytes", "weight_bytes", "output_bytes", "psum_bytes"],
-      "properties": {
-        "input_bytes": {"type": "number", "minimum": 0},
-        "weight_bytes": {"type": "number", "minimum": 0},
-        "output_bytes": {"type": "number", "minimum": 0},
-        "psum_bytes": {"type": "number", "minimum": 0}
-      },
-      "additionalProperties": false
-    },
     "traffic": {
       "type": "object",
       "required": [
-        "offchip_bytes",
-        "noc_bytes",
-        "sram_read_bytes",
-        "sram_write_bytes",
-        "weight_broadcast_factor"
+        "DRAM_weight_bytes","DRAM_input_bytes","DRAM_output_bytes",
+        "SRAM_weight_read_bytes","SRAM_input_read_bytes","SRAM_psum_write_bytes",
+        "total_DRAM_bytes","total_SRAM_read_bytes","total_SRAM_write_bytes","total_NoC_bytes"
       ],
       "properties": {
-        "offchip_bytes": {"type": "number", "minimum": 0},
-        "noc_bytes": {"type": "number", "minimum": 0},
-        "sram_read_bytes": {"type": "number", "minimum": 0},
-        "sram_write_bytes": {"type": "number", "minimum": 0},
-        "weight_broadcast_factor": {"type": "number", "minimum": 0},
-        "total_offchip_bytes": {"type": "number", "minimum": 0},
-        "total_sram_read_bytes": {"type": "number", "minimum": 0},
-        "total_sram_write_bytes": {"type": "number", "minimum": 0},
-        "total_noc_bytes": {"type": "number", "minimum": 0},
-        "double_buffer": {"type": "boolean", "description": "是否啟用雙緩衝以與計算重疊傳輸"},
-        "overlap_load_store_ratio": {
-          "type": "number",
-          "minimum": 0.0,
-          "maximum": 1.0,
-          "description": "0~1 代表每 tile 中 load/store 與 compute 可被隱藏的比例"
-        }
+        "DRAM_weight_bytes": {"type": "number", "minimum": 0},
+        "DRAM_input_bytes": {"type": "number", "minimum": 0},
+        "DRAM_output_bytes": {"type": "number", "minimum": 0},
+        "SRAM_weight_read_bytes": {"type": "number", "minimum": 0},
+        "SRAM_weight_write_bytes": {"type": "number", "minimum": 0},
+        "SRAM_input_read_bytes": {"type": "number", "minimum": 0},
+        "SRAM_input_write_bytes": {"type": "number", "minimum": 0},
+        "SRAM_psum_read_bytes": {"type": "number", "minimum": 0},
+        "SRAM_psum_write_bytes": {"type": "number", "minimum": 0},
+        "SRAM_output_read_bytes": {"type": "number", "minimum": 0},
+        "SRAM_output_write_bytes": {"type": "number", "minimum": 0},
+        "NoC_weight_bytes": {"type": "number", "minimum": 0},
+        "NoC_input_bytes": {"type": "number", "minimum": 0},
+        "NoC_output_bytes": {"type": "number", "minimum": 0},
+        "total_DRAM_bytes": {"type": "number", "minimum": 0},
+        "total_SRAM_read_bytes": {"type": "number", "minimum": 0},
+        "total_SRAM_write_bytes": {"type": "number", "minimum": 0},
+        "total_NoC_bytes": {"type": "number", "minimum": 0},
+        "memory_model": {"type": "string"},
+        "DRAM_weight_read_bytes": {"type": "number", "minimum": 0},
+        "DRAM_weight_write_bytes": {"type": "number", "minimum": 0},
+        "DRAM_input_read_bytes": {"type": "number", "minimum": 0},
+        "DRAM_input_write_bytes": {"type": "number", "minimum": 0},
+        "DRAM_output_read_bytes": {"type": "number", "minimum": 0},
+        "DRAM_output_write_bytes": {"type": "number", "minimum": 0}
       },
       "additionalProperties": true
     },
     "performance": {
       "type": "object",
       "required": [
-        "latency_cycles",
-        "throughput_ops_per_cycle",
-        "energy_pJ",
-        "area_mm2",
-        "mac_util"
+        "latency_cycles","throughput_ops_per_cycle","energy_pJ","area_mm2","mac_util",
+        "compute_cycles","memory_cycles"
       ],
       "properties": {
         "latency_cycles": {"type": "number", "minimum": 0},
         "throughput_ops_per_cycle": {"type": "number", "minimum": 0},
         "energy_pJ": {"type": "number", "minimum": 0},
         "area_mm2": {"type": "number", "minimum": 0},
-        "mac_util": {"type": "number", "minimum": 0}
+        "mac_util": {"type": "number", "minimum": 0},
+        "compute_cycles": {"type": "number", "minimum": 0},
+        "memory_cycles": {"type": "number", "minimum": 0},
+        "dram_cycles": {"type": "number", "minimum": 0},
+        "noc_cycles": {"type": "number", "minimum": 0},
+        "sram_cycles": {"type": "number", "minimum": 0},
+        "memory_overlap_policy": {"type": "string"},
+        "effective_bandwidth": {
+          "type": "object",
+          "properties": {
+            "noc_effective_bytes_per_cycle": {"type": "number", "minimum": 0},
+            "sram_effective_bytes_per_cycle": {"type": "number", "minimum": 0},
+            "noc_per_array_bytes_per_cycle": {"type": "number", "minimum": 0},
+            "sram_per_array_bytes_per_cycle": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        "parallel_efficiency": {
+          "type": "object",
+          "properties": {
+            "eta_noc_parallel": {"type": "number", "minimum": 0},
+            "eta_sram_parallel": {"type": "number", "minimum": 0},
+            "noc_parallel_arrays_used": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        "energy_breakdown": {
+          "type": "object",
+          "properties": {
+            "mac": {"type": "number", "minimum": 0},
+            "dram": {"type": "number", "minimum": 0},
+            "sram": {"type": "number", "minimum": 0},
+            "noc_total": {"type": "number", "minimum": 0},
+            "noc_main": {"type": "number", "minimum": 0},
+            "noc_transfer": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        "memory_cycles_breakdown": {"type": "object"}
       },
       "additionalProperties": true
     },

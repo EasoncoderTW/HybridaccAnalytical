@@ -1,0 +1,27 @@
+{
+    "name": "detr",
+    "input_image": {"N": 1, "C": 3, "H": 800, "W": 800, "dtype_bytes": 2},
+    "backbone":
+    {
+        "variant": "resnet50",
+        "include_conv1": true,
+        "include_maxpool": true
+    },
+    "transformer":
+    {
+        "encoder": {
+            "layers": 6,
+            "ffn_dim": 2048,
+            "attn_dim": 256,
+            "num_heads": 8
+        },
+        "decoder": {
+            "layers": 6,
+            "tokens": 100,
+            "ffn_dim": 2048,
+            "attn_dim": 256,
+            "num_heads": 8
+        }
+    },
+    "include_proj": true
+}
