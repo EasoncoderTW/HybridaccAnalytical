@@ -99,28 +99,46 @@ class ConstraintChecker:
             # M/N 對齊 micro-kernel（允許邊界 partial，不拒絕）
             _m_tiles = (wl.M + mk - 1) // mk
             _n_tiles = (wl.N + nk - 1) // nk
-        # MHA 專屬: S, D, H tile 與資源對應、assignment 一致性
+        # MHA 專屬: 兩相規劃的資源/一致性檢查
         if isinstance(wl, MHAWorkload):
             f = mapping.tiling.tile_size_dict()
-            St = f.get('S', wl.S)
-            Dt = f.get('D', wl.D)
-            Ht = f.get('H', wl.H)
-            if St > hw.pe_array.rows:
-                reasons.append(f"MHA S tile {St} > available rows {hw.pe_array.rows}")
-            if Dt > hw.pe_array.cols:
-                reasons.append(f"MHA D tile {Dt} > available cols {hw.pe_array.cols}")
-            if Ht > hw.pe_array.arrays:
-                reasons.append(f"MHA H tile {Ht} > available arrays {hw.pe_array.arrays}")
+            # 移除：邏輯 tile 與 rows/cols/arrays 的直接比較
+            meta = getattr(mapping, 'metadata', None) or {}
             pa = mapping.spatial.pe_assignment
-            s_assign = pa.get('S')
-            d_assign = pa.get('D')
-            h_assign = pa.get('H')
-            if s_assign and s_assign[0] != St:
-                reasons.append(f"S rows_used {s_assign[0]} != S tile {St}")
-            if d_assign and d_assign[1] != Dt:
-                reasons.append(f"D cols_used {d_assign[1]} != D tile {Dt}")
-            if h_assign and h_assign[2] != Ht:
-                reasons.append(f"H arrays_used {h_assign[2]} != H tile {Ht}")
+            rows_ent = pa.get('Rows', (0,0,0))
+            cols_ent = pa.get('Cols', (0,0,0))
+            rows_used_local = int(rows_ent[0]) if rows_ent else 0
+            # 微核常數（MHA 規劃用）
+            KK_mha = 32
+            # Phase2: K-reduction 應佈在同 column 的 rows 上：rows 至少覆蓋 ceil(S_k/KK) 的下限（受 rows 上限）
+            expected_k_rows = min(hw.pe_array.rows, max(1, math.ceil(wl.S_k / KK_mha)))
+            if rows_used_local < expected_k_rows:
+                reasons.append(f"MHA Phase2 rows {rows_used_local} 不足以支撐 K-reduction 下限 {expected_k_rows}（不足將造成過多 temporal waves）")
+            # Arrays 切分：檢查 A:P1/A:P2 與 pipeline 一致性
+            a1 = int(pa.get('A:P1', (0,0,0))[2]) if pa.get('A:P1') else 0
+            a2 = int(pa.get('A:P2', (0,0,0))[2]) if pa.get('A:P2') else 0
+            pipeline = bool(meta.get('pipeline'))
+            if hw.pe_array.arrays == 1:
+                if pipeline:
+                    reasons.append("MHA arrays=1 時不可啟用 pipeline")
+                if a2 != 0:
+                    reasons.append(f"MHA arrays=1 時 Phase2 不可占用 arrays（A:P2={a2}）")
+                if a1 < 1:
+                    reasons.append("MHA 需至少為 Phase1 配置一個 array（A:P1>=1）")
+            else:
+                if a1 < 1 or a2 < 1:
+                    reasons.append(f"MHA 兩相皆需至少 1 array：A:P1={a1}, A:P2={a2}")
+                if (a1 + a2) > hw.pe_array.arrays:
+                    reasons.append(f"MHA A:P1+P2 超過 arrays 上限 {hw.pe_array.arrays} -> {a1+a2}")
+                if pipeline is False and a2 > 0:
+                    reasons.append("MHA 非 pipeline 模式下不應同時宣告 A:P2 > 0")
+            # 可選：phase_arrays_parallel 期望皆為 S_k
+            phase_arr = meta.get('phase_arrays_parallel') if isinstance(meta, dict) else None
+            if isinstance(phase_arr, dict):
+                if phase_arr.get('phase1') not in (None, 'S_k'):
+                    reasons.append(f"MHA Phase1 arrays 並行期望為 S_k，實際 {phase_arr.get('phase1')}")
+                if phase_arr.get('phase2') not in (None, 'S_k'):
+                    reasons.append(f"MHA Phase2 arrays 並行期望為 S_k，實際 {phase_arr.get('phase2')}")
         # SRAM / on-chip 容量檢查（IR 0.3：改為直接由 tiling + workload 推估，不再依賴舊 traffic tile 鍵）
         try:
             tile = mapping.tiling.tile_size_dict()
@@ -151,14 +169,16 @@ class ConstraintChecker:
                 c_bytes = Mt * Nt * dtype
                 tile_total_bytes = a_bytes + b_bytes + c_bytes
             elif isinstance(wl, MHAWorkload):
-                # MHA 較複雜，暫以保守估計：Q/K/V + Output 單一頭 tile。
-                # 若有 H,S,D tiling，採用對應縮小後尺寸，否則取全尺寸；假設 4 個 tensor。
-                St = tile.get('S', wl.S)
-                Dt = tile.get('D', wl.D)
-                Ht = tile.get('H', wl.H)
-                # 每 head 大小 ~ S*D，Ht heads；Q,K,V,Out 共 4 份
-                per_head = St * Dt * dtype
-                tile_total_bytes = 4 * Ht * per_head
+                # 以新維度 S_q、S_k、D_h、H 估算單輪 tile 的 on-chip 需求（近似）：Q/K/V/Out
+                Sq_t = tile.get('S_q', wl.S_q)
+                Sk_t = tile.get('S_k', wl.S_k)
+                Dh_t = tile.get('D_h', wl.D // wl.H if (wl.H and wl.D % wl.H == 0) else wl.D)
+                Ht  = tile.get('H', 1)
+                q_bytes = Ht * Sq_t * Dh_t * dtype
+                k_bytes = Ht * Sk_t * Dh_t * dtype
+                v_bytes = Ht * Sk_t * Dh_t * dtype
+                o_bytes = Ht * Sq_t * Dh_t * dtype
+                tile_total_bytes = q_bytes + k_bytes + v_bytes + o_bytes
             # 若成功估算且超出 on-chip bytes，加入理由
             if tile_total_bytes is not None and tile_total_bytes > hw.memory.onchip_bytes:
                 reasons.append(f"On-chip capacity exceeded: tile_buffers={tile_total_bytes} > {hw.memory.onchip_bytes}")

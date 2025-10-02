@@ -46,18 +46,18 @@ echo "[4] 顯示 DRAM traffic (text 百分比)..."
 hybridacc ${DEBUG_FLAG[@]:-} show-traffic --ir-file "$MAPPING_FILE" --percent --format text | sed -n '1,15p'
 
 if command -v python >/dev/null 2>&1; then
-  echo "[5] 統計 throughput Top 5 (Python)"
+  echo "[5] 解析 latency/throughput (Python quick check)"
   python - <<PY
-import json,glob,os
+import json,glob,os,sys
 p='$OUT_DIR'
 vals=[]
 for f in glob.glob(os.path.join(p,'*.json')):
     if f.endswith('summary.json'): continue
     with open(f) as fh: ir=json.load(fh)
     perf=ir['performance']
-    vals.append((perf['throughput_ops_per_cycle'],perf['latency_cycles'],os.path.basename(f)))
-vals.sort(reverse=True)
-print('最高 throughput 前 5:')
+    vals.append((perf['latency_cycles'],perf['throughput_ops_per_cycle'],os.path.basename(f)))
+vals.sort()
+print('最小 latency 前 5:')
 for v in vals[:5]: print(v)
 PY
 fi

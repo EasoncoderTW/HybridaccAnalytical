@@ -30,7 +30,7 @@ hybridacc ${DEBUG_FLAG[@]:-} dump-c-runtime --ir-file "$MAPPING_FILE" --out "$OU
 [ -f "$OUT_DIR/mapping_config.h" ] && echo "已產生 header: $OUT_DIR/mapping_config.h"
 
 echo "[4] 顯示 DRAM traffic (JSON)..."
-hybridacc ${DEBUG_FLAG[@]:-} show-traffic --ir-file "$MAPPING_FILE" --format json | head -n 20 || true
+hybridacc ${DEBUG_FLAG[@]:-} show-traffic --ir-file "$MAPPING_FILE" --percent --format text | sed -n '1,15p'
 
 if command -v python >/dev/null 2>&1; then
   echo "[5] 解析 latency/throughput (Python quick check)"
@@ -44,8 +44,8 @@ for f in glob.glob(os.path.join(p,'*.json')):
     perf=ir['performance']
     vals.append((perf['latency_cycles'],perf['throughput_ops_per_cycle'],os.path.basename(f)))
 vals.sort()
-print('最小 latency 前 3:')
-for v in vals[:3]: print(v)
+print('最小 latency 前 5:')
+for v in vals[:5]: print(v)
 PY
 fi
 

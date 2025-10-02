@@ -1,5 +1,6 @@
 import os, glob, json
 from typing import List, Dict, Optional, Literal, Tuple
+from ..core.log import debug, is_debug
 
 UtilKey = Literal['mac_util', 'pe_util']
 
@@ -615,12 +616,12 @@ def roofline_across_dirs(
     mark_exceed: bool = True,         # 新增：若不夾值，是否特別標示超出 roofline 的點
 ):
     """
-    Roofline：FLOP/cycle v.s. FLOP/Byte
+    Roofline：ops/cycle v.s. ops/Byte
     - 每組硬體參數（每個資料夾）畫一條 roofline（y = min(P_peak, BW * OI)）。
     - 該資料夾下的每個 workload 子資料夾各取最佳 mapping 畫一個點（顏色以硬體組區分）。
 
     備註：
-    - P_peak 取自硬體 PE 數（total_pes），視為 1 PE = 1 FLOP/cycle（如需 1 MAC = 2 FLOPs，請於 IR 產生時調整 ops）。
+    - P_peak 取自硬體 PE 數（total_pes），視為 1 PE = 1 ops/cycle（如需 1 MAC = 2 FLOPs，請於 IR 產生時調整 ops）。
     - BW 使用 memory.bandwidth_bytes_per_cycle，單位 Byte/cycle。
     - clamp_points=True 時維持舊行為（點不會高於 roofline）。
     - clamp_points=False 時顯示實際 throughput（可能高於目前推估 roofline，提示 P/BW 模型或單位需校正）。
@@ -686,7 +687,7 @@ def roofline_across_dirs(
         ops = float(wl.get('ops') or 0.0)
         traf = (ir.get('traffic') or {})
         total_dram = float(traf.get('total_DRAM_bytes') or 0.0)
-        oi = (ops / total_dram) if total_dram > 0 else 0.0  # FLOP/Byte (以 DRAM bytes 為主)
+        oi = (ops / total_dram) if total_dram > 0 else 0.0  # ops/Byte (以 DRAM bytes 為主)
         thr_ops_per_cyc = float(((ir.get('performance') or {}).get('throughput_ops_per_cycle') or 0.0))
         return oi, thr_ops_per_cyc
 
@@ -729,22 +730,23 @@ def roofline_across_dirs(
     x_max = max(x_max * 2.0, x_min * 10)
 
     try:
-        cmap = plt.get_cmap('tab10')
+        palette = plt.get_cmap('tab10')
     except Exception:
-        cmap = None
+        palette = None
 
     # 建立上下兩區的畫布：上半 2D、下半 3D
     import matplotlib.gridspec as gridspec  # type: ignore
     fig = plt.figure(figsize=(8.6, 15.6))
     gs = gridspec.GridSpec(2, 1, height_ratios=[2, 2], hspace=0.5)
 
-    # -------- 上半：維持原 2D roofline + scatter --------
+    # -------- 上半：2D roofline + scatter --------
     ax = fig.add_subplot(gs[0, 0])
 
     eps = 1e-12
     for i, g in enumerate(groups):
-        color = (cmap(i % 10) if cmap else None)
+        color = (palette(i % 10) if palette else None)
         lab = g['label']; p = g['p']; bw = g['bw']
+        # 畫 roofline 線段：支援只有 compute 或只有 memory 的情況
         if p > 0 and bw > 0:
             knee = p / (bw + eps)
             xs1 = np.logspace(np.log10(x_min), np.log10(min(knee, x_max)), num=160)
@@ -753,16 +755,28 @@ def roofline_across_dirs(
             xs2 = np.logspace(np.log10(max(knee, x_min)), np.log10(x_max), num=160)
             ys2 = np.full_like(xs2, p)
             ax.plot(xs2, ys2, linestyle='-', color=color, linewidth=1.2, alpha=0.9,
-                    label=f"{lab}: P={p:.0f} FLOP/cycle, BW={bw:.1f} B/cycle")
-        # -------- 修改：點使用實際 throughput，非強制夾值 --------
+                    label=f"{lab}: P={p:.0f} ops/cycle, BW={bw:.1f} B/cycle")
+        elif p > 0 and (bw <= 0):
+            xs_h = np.logspace(np.log10(x_min), np.log10(x_max), num=160)
+            ys_h = np.full_like(xs_h, p)
+            ax.plot(xs_h, ys_h, linestyle='-', color=color, linewidth=1.2, alpha=0.9,
+                    label=f"{lab}: P={p:.0f} ops/cycle")
+        elif (p <= 0) and bw > 0:
+            xs_d = np.logspace(np.log10(x_min), np.log10(x_max), num=160)
+            ys_d = bw * xs_d
+            ax.plot(xs_d, ys_d, linestyle='--', color=color, linewidth=1.2, alpha=0.9,
+                    label=f"{lab}: BW={bw:.1f} B/cycle")
+
+        # 點使用實際 throughput，並以候選上限（compute/memory）最小值判斷超標/夾值
         for (x, y_val, _wl_lab) in g['points']:
-            roof_y = min(p if p > 0 else 0.0, bw * x if (bw > 0 and x > 0) else float('inf')) if (p > 0 and bw > 0) else float('inf')
-            exceed = (y_val > roof_y * 1.0000001) if (roof_y not in (0.0, float('inf'))) else False
-            if clamp_points and roof_y != float('inf'):
-                y_plot = min(y_val, roof_y)
-            else:
-                y_plot = y_val
-            # 標示方式：超出時可換 marker/edge
+            candidates = []
+            if p > 0:
+                candidates.append(p)
+            if bw > 0 and x > 0:
+                candidates.append(bw * x)
+            roof_y = min(candidates) if candidates else float('inf')
+            exceed = (y_val > roof_y * 1.0000001) if (roof_y != float('inf')) else False
+            y_plot = min(y_val, roof_y) if (clamp_points and roof_y != float('inf')) else y_val
             if exceed and (not clamp_points) and mark_exceed:
                 ax.scatter([x], [y_plot], color=color, s=i*2+36, alpha=0.72, linewidths=0.9,
                            edgecolors='red', marker='^', zorder=6)
@@ -771,8 +785,8 @@ def roofline_across_dirs(
                            edgecolors='black', marker='o', zorder=5)
 
     ax.set_xscale('log'); ax.set_yscale('log')
-    ax.set_xlabel('Operational Intensity (FLOP/Byte)')
-    ax.set_ylabel('Performance (FLOP/cycle)')
+    ax.set_xlabel('Operational Intensity (ops/Byte)')
+    ax.set_ylabel('Performance (ops/cycle)')
     ax.grid(True, which='both', linestyle='--', alpha=0.35)
     if title:
         ax.set_title(title + ' [roofline]')
@@ -788,9 +802,15 @@ def roofline_across_dirs(
     z_max = 0.0
     for g in groups:
         p = g['p']; bw = g['bw']
-        z_max = max(z_max, float(p))
+        if p > 0:
+            z_max = max(z_max, float(p))
         for (x, y_val, _wl) in g['points']:
-            roof_val = min(p, bw * x) if (p > 0 and bw > 0) else y_val
+            candidates = []
+            if p > 0:
+                candidates.append(p)
+            if bw > 0 and x > 0:
+                candidates.append(bw * x)
+            roof_val = min(candidates) if candidates else y_val
             if clamp_points:
                 z_max = max(z_max, float(roof_val))
             else:
@@ -798,23 +818,39 @@ def roofline_across_dirs(
     z_max = z_max * 1.1 if z_max > 0 else 1.0
 
     for i, g in enumerate(groups):
-        color = (cmap(i % 10) if cmap else None)
+        color = (palette(i % 10) if palette else None)
         lab = g['label']; p = g['p']; bw = g['bw']
         layer_y = float(i)
+        # 畫 3D roofline 線段：支援單一上限
         if p > 0 and bw > 0:
             knee = p / (bw + eps)
             xs1 = np.log10(np.logspace(np.log10(x_min), np.log10(min(knee, x_max)), num=140))
             ys1 = np.log10(bw * np.power(10, xs1))
             ax3d.plot(xs1, np.full_like(xs1, layer_y), ys1, linestyle='--', color=color, linewidth=1.1, alpha=0.9)
             xs2 = np.log10(np.logspace(np.log10(max(knee, x_min)), np.log10(x_max), num=140))
-            ys2 = np.full_like(xs2, np.log10(p))
+            ys2 = np.full_like(xs2, np.log10(p) if p > 0 else 0.0)
             ax3d.plot(xs2, np.full_like(xs2, layer_y), ys2, linestyle='-', color=color, linewidth=1.1, alpha=0.9)
+        elif p > 0 and (bw <= 0):
+            xs_h = np.log10(np.logspace(np.log10(x_min), np.log10(x_max), num=140))
+            ys_h = np.full_like(xs_h, np.log10(p))
+            ax3d.plot(xs_h, np.full_like(xs_h, layer_y), ys_h, linestyle='-', color=color, linewidth=1.1, alpha=0.9)
+        elif (p <= 0) and bw > 0:
+            xs_d = np.log10(np.logspace(np.log10(x_min), np.log10(x_max), num=140))
+            ys_d = np.log10(bw * np.power(10, xs_d))
+            ax3d.plot(xs_d, np.full_like(xs_d, layer_y), ys_d, linestyle='--', color=color, linewidth=1.1, alpha=0.9)
+
         # scatter points
         for (x, y_val, _wl_lab) in g['points']:
             if x <= 0 or y_val <= 0:
                 continue
-            roof_val = min(p, bw * x) if (p > 0 and bw > 0) else y_val
-            exceed = (y_val > roof_val * 1.0000001) if (p > 0 and bw > 0) else False
+            candidates = []
+            if p > 0:
+                candidates.append(p)
+            if bw > 0 and x > 0:
+                candidates.append(bw * x)
+            has_roof = len(candidates) > 0
+            roof_val = min(candidates) if has_roof else y_val
+            exceed = (y_val > roof_val * 1.0000001) if has_roof else False
             z_actual = np.log10(y_val)
             z_roof = np.log10(roof_val) if roof_val > 0 else z_actual
             z_plot = (min(z_actual, z_roof) if clamp_points else z_actual)
@@ -823,9 +859,9 @@ def roofline_across_dirs(
             ax3d.scatter(np.log10(x), layer_y, z_plot, color=color, alpha=0.55, edgecolors=ec,
                          s=18 if mk == 'o' else 30, depthshade=True, linewidths=0.45, marker=mk)
 
-    ax3d.set_xlabel('OI (FLOP/Byte)', fontsize=12, labelpad=10)
+    ax3d.set_xlabel('OI (ops/Byte)', fontsize=12, labelpad=10)
     ax3d.set_ylabel('Hardware cases', fontsize=12, labelpad=10)
-    ax3d.set_zlabel('FLOP/cycle', fontsize=12, labelpad=10)
+    ax3d.set_zlabel('ops/cycle', fontsize=12, labelpad=10)
     ax3d.set_yticks(list(range(len(groups))))
     ax3d.set_yticklabels([str(i) for i in range(len(groups))], fontsize=10)
     ax3d.set_zlim(np.log10(max(1e-12, min(1.0, z_max*1e-3))), np.log10(z_max))
@@ -835,7 +871,7 @@ def roofline_across_dirs(
     ax3d.set_zticklabels([f"$10^{{{i}}}$" for i in range(int(np.log10(1)), int(np.log10(z_max)) + 1)], fontsize=10)
 
     legend_elements = [
-        plt.Line2D([0], [0], color=(cmap(i % 10) if cmap else None), lw=1.5, label=f"{i}: {g['label']}")
+        plt.Line2D([0], [0], color=(palette(i % 10) if palette else None), lw=1.5, label=f"{i}: {g['label']}")
         for i, g in enumerate(groups)
     ]
     if (not clamp_points) and mark_exceed:
@@ -974,11 +1010,12 @@ def roofline_multilevel_across_dirs(
         return oi_dram, oi_noc, oi_sram, thr, wl_label
 
     # 收集每個硬體群的上限與點
-    groups = []  # [{'label', 'p', 'bw_dram','bw_noc','bw_sram','points':[(oi_d,oi_n,oi_s,thr,wl), ...]}]
-    for i, d in enumerate(ir_dirs):
+    groups = []  # [{'label', 'p', 'bw_dram','bw_noc','bw_sram','points':[(oi_d,oi_n,oi_s,thr,wl,wl_type), ...]}]
+    from tqdm import tqdm  # type: ignore
+    for i, d in tqdm(enumerate(ir_dirs), desc="Processing directories", total=len(ir_dirs)):
         wl_dirs = _list_workload_dirs(d)
         first_ir: Optional[Dict] = None
-        pts: List[Tuple[float,float,float,float,str]] = []
+        pts: List[Tuple[float,float,float,float,str,str]] = []
         for wdir in wl_dirs:
             ir = _best_ir_in_dir(wdir)
             if not ir:
@@ -986,7 +1023,8 @@ def roofline_multilevel_across_dirs(
             if first_ir is None:
                 first_ir = ir
             oi_d, oi_n, oi_s, thr, wl_lab = _extract_ois_and_thr(ir)
-            pts.append((oi_d, oi_n, oi_s, thr, wl_lab))
+            wl_type = str(((ir.get('workload') or {}).get('type') or 'unknown'))
+            pts.append((oi_d, oi_n, oi_s, thr, wl_lab, wl_type))
         if first_ir and pts:
             p, bw_d, bw_n, bw_s, auto_lab = _extract_caps_and_bws(first_ir)
             lab = (labels[i] if labels and i < len(labels) and labels[i] else (auto_lab or os.path.basename(d)))
@@ -994,6 +1032,22 @@ def roofline_multilevel_across_dirs(
 
     if not groups:
         raise FileNotFoundError(f"No IR files found in any of: {ir_dirs}")
+
+    # 準備 workload type -> color（跨子圖一致）
+    try:
+        type_cmap = plt.get_cmap('tab10')
+    except Exception:
+        type_cmap = None
+    default_cycle = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf']
+    all_types: List[str] = []
+    for g in groups:
+        for pt in g['points']:
+            if len(pt) >= 6:
+                all_types.append(str(pt[5]))
+    unique_types = sorted(set(all_types)) if all_types else ['unknown']
+    type_to_color: Dict[str, any] = {}
+    for idx, t in enumerate(unique_types):
+        type_to_color[t] = (type_cmap(idx % 10) if type_cmap else default_cycle[idx % len(default_cycle)])
 
     # 排版：每個硬體一個子圖
     n = len(groups)
@@ -1012,7 +1066,7 @@ def roofline_multilevel_across_dirs(
         'sram': '#2ca02c',
     }
 
-    fig, axes = plt.subplots(nrows=nrows, ncols=ncols, figsize=(min(12, 4*ncols), max(3.2*nrows, 4.0)), squeeze=False)
+    fig, axes = plt.subplots(nrows=nrows, ncols=ncols, figsize=(max(12, 6*ncols), max(4.8*nrows, 4.0)), squeeze=False)
 
     # 依參數選擇 x 軸 OI 來源
     def _pick_x(oi_d, oi_n, oi_s):
@@ -1029,7 +1083,8 @@ def roofline_multilevel_across_dirs(
 
         # 收集 x 範圍
         xs = []
-        for (oi_d, oi_n, oi_s, thr, wl) in g['points']:
+        for pt in g['points']:
+            oi_d, oi_n, oi_s, thr, wl, wl_type = pt
             x = _pick_x(oi_d, oi_n, oi_s)
             if x > 0:
                 xs.append(x)
@@ -1059,8 +1114,9 @@ def roofline_multilevel_across_dirs(
         _plot_mem_roof(bw_n, colors['noc'], 'NoC')
         _plot_mem_roof(bw_s, colors['sram'], 'SRAM')
 
-        # 畫散點
-        for (oi_d, oi_n, oi_s, thr, wl) in g['points']:
+        # 畫散點（依 workload type 著色）
+        for pt in g['points']:
+            oi_d, oi_n, oi_s, thr, wl, wl_type = pt
             x = _pick_x(oi_d, oi_n, oi_s)
             if x <= 0 or thr <= 0:
                 continue
@@ -1075,31 +1131,47 @@ def roofline_multilevel_across_dirs(
             roof_min = min(candidates) if candidates else float('inf')
             exceed = (thr > roof_min * 1.0000001) if math.isfinite(roof_min) else False
             y_plot = (min(thr, roof_min) if (clamp_points and math.isfinite(roof_min)) else thr)
+            col = type_to_color.get(wl_type, '#444444')
             if exceed and (not clamp_points) and mark_exceed:
-                ax.scatter([x], [y_plot], color='#444444', s=34, alpha=0.8, linewidths=0.9,
+                ax.scatter([x], [y_plot], color=col, s=34, alpha=0.85, linewidths=0.9,
                            edgecolors='red', marker='^', zorder=6)
             else:
-                ax.scatter([x], [y_plot], color='#444444', s=26, alpha=0.55, linewidths=0.6,
+                ax.scatter([x], [y_plot], color=col, s=28, alpha=0.7, linewidths=0.6,
                            edgecolors='black', marker='o', zorder=5)
             if annotate:
-                ax.annotate(wl, (x, y_plot), textcoords='offset points', xytext=(5, 3), fontsize=7, alpha=0.85)
+                ax.annotate(wl, (x, y_plot), textcoords='offset points', xytext=(5, 3), fontsize=7, alpha=0.9)
 
         ax.set_title(f"{g['label']}")
         ax.set_xlabel(f"OI ({x_oi_source.upper() if x_oi_source!='auto' else 'DRAM'}) [ops/Byte]")
         ax.set_ylabel("Performance (ops/cycle)")
         ax.grid(True, which='both', linestyle='--', alpha=0.35)
         # 只畫一次圖例，放在每行最後一個子圖右側
-        if (c == ncols - 1) or (idx == n - 1):
-            ax.legend(loc='upper left', bbox_to_anchor=(1.02, 1.02), fontsize=8, framealpha=0.85)
+        # 移除子圖各自的 legend，改為全域唯一 legend
+        # if (c == ncols - 1) or (idx == n - 1):
+        #     ax.legend(loc='upper left', bbox_to_anchor=(1.02, 1.02), fontsize=8, framealpha=0.85)
 
-    # 移除多餘空白子圖
-    for k in range(n, nrows * ncols):
-        r = k // ncols; c = k % ncols
-        fig.delaxes(axes[r][c])
+    # 在圖右側加入 workload type 的圖例（全域一致）
+    import matplotlib.lines as mlines  # type: ignore
+    type_handles = [
+        mlines.Line2D([0], [0], marker='o', color='w', label=t,
+                      markerfacecolor=type_to_color[t], markeredgecolor='black', markersize=7, lw=0.0)
+        for t in unique_types
+    ]
+
+    # 建立全域唯一 legend（Rooflines + Workload types）
+    roof_handles = [
+        mlines.Line2D([0], [0], color=colors['compute'], linestyle='-', label='Compute peak'),
+        mlines.Line2D([0], [0], color=colors['dram'], linestyle='--', label='DRAM BW'),
+        mlines.Line2D([0], [0], color=colors['noc'], linestyle='--', label='NoC BW'),
+        mlines.Line2D([0], [0], color=colors['sram'], linestyle='--', label='SRAM BW'),
+    ]
+    legend_handles = roof_handles + type_handles
 
     if title:
         fig.suptitle(title, y=0.995)
-    fig.tight_layout(rect=[0, 0, 0.98, 0.98])
+    # 為右側圖例預留空間
+    fig.tight_layout(rect=[0, 0, 0.86, 0.98])
+    fig.legend(handles=legend_handles, loc='center left', bbox_to_anchor=(0.985, 0.5), fontsize=9, framealpha=0.85, title='Legend')
 
     if out:
         os.makedirs(os.path.dirname(out) or '.', exist_ok=True)

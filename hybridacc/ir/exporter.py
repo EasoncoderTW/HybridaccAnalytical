@@ -202,9 +202,13 @@ def pe_binding_summary(mapping: MappingStrategy):
         summary = f"r{rows}_c{cols}_a{arrays}_M{Mt}_N{Nt}_K{Kt}"
         tiles_detail = {'M_tile': Mt, 'N_tile': Nt, 'K_tile': Kt}
     elif wl.workload_type == WorkloadType.MHA:
-        St = tile.get('S',1); Dt = tile.get('D',1); Ht = tile.get('H',1)
-        summary = f"r{rows}_c{cols}_a{arrays}_S{St}_D{Dt}_H{Ht}"
-        tiles_detail = {'S_tile': St, 'D_tile': Dt, 'H_tile': Ht}
+        # 新版：支援 S_q/S_k/D_h；若不存在則回退到舊 S/D/H
+        Sq_t = tile.get('S_q') or tile.get('S') or 1
+        Sk_t = tile.get('S_k') or tile.get('S') or 1
+        Dh_t = tile.get('D_h') or tile.get('D') or 1
+        Ht = tile.get('H', 1)
+        summary = f"r{rows}_c{cols}_a{arrays}_Sq{Sq_t}_Sk{Sk_t}_Dh{Dh_t}_H{Ht}"
+        tiles_detail = {'S_q_tile': Sq_t, 'S_k_tile': Sk_t, 'D_h_tile': Dh_t, 'H_tile': Ht}
     else:
         summary = f"r{rows}_c{cols}_a{arrays}"
         tiles_detail = {}

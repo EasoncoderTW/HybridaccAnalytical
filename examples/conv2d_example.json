@@ -1,6 +1,6 @@
 {
   "hardware": {
-    "pe_array": {"rows": 7, "cols": 8, "arrays": 3},
+    "pe_array": {"rows": 7, "cols": 4, "arrays": 6},
     "ports": {"in_act": 2, "weight": 8, "out_act": 8},
     "memory": {
       "onchip_bytes": 524288,

@@ -8,7 +8,7 @@ DSE for PE-array parameters (rows, cols, arrays) and plot aggregated results.
 Options:
   -i, --input PATH           Input JSON (base hardware; workload ignored if --workloads given).
                              Default: examples/conv2d_example.json
-  -w, --workloads PATH       Workload set JSON. Default: examples/workload_sets/resnet50_800x800x3.json
+  -w, --workloads PATH       Workload set JSON. Default: examples/workload_sets/detr.json
   -o, --output-root DIR         Output root directory for DSE results.   Default: outputs/dse_pe_array
   -p, --plot-output PATH        Output image path base. Default: <out-root>/dse_scatter.png
   -m, --plot-mode MODE       Plot mode: throughput-latency | util-latency | box | roofline | roofline-multilevel.
@@ -147,7 +147,7 @@ if [[ $ALL -eq 1 ]]; then
   echo "[DSE] Running (roofline): ${CMD_ROOF[*]}"
   "${CMD_ROOF[@]}"
 
-  CMD_ROOF_ML=("${CMD[@]}" --plot-only --plot-mode roofline-multilevel --plot-output "$ROOF_ML_OUT")
+  CMD_ROOF_ML=("${CMD[@]}" --plot-only --plot-mode roofline-multilevel --ncols 4 --plot-output "$ROOF_ML_OUT")
   echo "[DSE] Running (roofline-multilevel): ${CMD_ROOF_ML[*]}"
   "${CMD_ROOF_ML[@]}"
 

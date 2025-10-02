@@ -235,7 +235,7 @@ class MappingGenerator:
                             TileDimension('K', Kfull, Kt, 0)
                         ]
                         tiling = TilingStrategy(dims=dims)
-                        # 空間映射（將 columns 匯總到 'Cols'，避免 C=team+groups 的加總假象）：
+                        # 空間映射（將 columns匯總到 'Cols'，避免 C=team+groups 的加總假象）：
                         pe_assignment: Dict[str, tuple] = {
                             'K': (k_rows, 0, 0),
                             'Cols': (0, columns_used, 0)
@@ -303,117 +303,234 @@ class MappingGenerator:
         return mappings
 
     def generate_mha(self, wl: MHAWorkload, hw: HardwareConfig) -> List[MappingStrategy]:
-        # 新版 MHA 產生器：雙 phase、arrays 分割、可 pipeline；multi-head 以 concat（temporal）
-        debug(f"[MHA] B={wl.B} H={wl.H} S_q={wl.S_q} S_k={wl.S_k} D={wl.D} arrays={hw.pe_array.arrays}")
+        # 新版 MHA 產生器：符合最新規則
+        if is_debug():
+            debug(f"[MHA/NEW] B={wl.B} H={wl.H} S_q={wl.S_q} S_k={wl.S_k} D={wl.D} arrays={hw.pe_array.arrays}")
         mappings: List[MappingStrategy] = []
         rows_cap, cols_cap, arrays_cap = hw.pe_array.rows, hw.pe_array.cols, hw.pe_array.arrays
         if arrays_cap < 1:
             return []
-        # 微核對齊（依硬體說明：MK=8, NK=12, KK=32）
+        # 微核對齊
         MK, NK, KK = 8, 12, 32
-        head_dim = wl.D // wl.H if wl.H > 0 else 0
-        if head_dim < 1 or wl.D % wl.H != 0:
-            debug(f"[MHA] 無效 D={wl.D} 與 H={wl.H} 組合")
-            return []
-        # tiles 探索空間：S_q_tile, S_k_tile, D_tile
-        total_q_tiles = math.ceil(wl.S_q / NK) # S_q 以 NK 為基準
-        total_k_tiles = math.ceil(wl.S_k / MK) # S_k 以 NK 為基準
-        total_d_tiles = math.ceil(head_dim / KK)  # D_tile 以 KK 為基準
-        debug(f"[MHA] total_q_tiles={total_q_tiles} total_k_tiles={total_k_tiles} total_d_tiles={total_d_tiles}")
-
-        s_q_tiles = [t for t in self.pow2_divisors(rows_cap) if 1 <= t <= total_q_tiles] + ([rows_cap] if rows_cap <= total_q_tiles else [])
-        s_k_tiles = [t for t in self.pow2_divisors(cols_cap) if 1 <= t <= total_k_tiles] + ([cols_cap] if cols_cap <= total_k_tiles else [])
-        d_tiles = [t for t in self.pow2_divisors(cols_cap) if 1 <= t <= total_d_tiles] + ([cols_cap] if cols_cap <= total_d_tiles else [])
-        if not s_q_tiles or not s_k_tiles or not d_tiles:
-            debug(f"[MHA] 無有效 tiles 空間 S_q_tiles={s_q_tiles} S_k_tiles={s_k_tiles} D_tiles={d_tiles}")
-            return []
-
-        # arrays 分割選項：phase1 (QK^T) 與 phase2 (AttnV)
-        # arrays 分割：每個 phase 至少 1；若 arrays=1 -> 順序
+        # 預先計算常用 tile 計數
+        S_k_tiles_total = math.ceil(wl.S_k / NK)
+        S_q_tiles = math.ceil(wl.S_q / MK)
+        h_tiles = wl.H
+        # Phase1： 以 S_k 為主，盡量讓單一 array 並行度最大
+        # arrays 分割
         split_options = []
         if arrays_cap == 1:
-            split_options.append((1, 0, False))  # P1=1, P2=0, no pipeline; 之後在 metadata 註記順序
+            split_options.append((1, 0, False))
         else:
             for a1 in range(1, arrays_cap):
                 a2 = arrays_cap - a1
                 if a2 < 1: continue
                 split_options.append((a1, a2, True))
+        # D_h = D_total/H（可整除時），否則以 D 當作 per-head 維度
+        D_h_full = wl.D // wl.H if (wl.H and wl.D % wl.H == 0) else wl.D
+        for a1, a2, pipe in split_options:
+            # === Phase 1（保持既有規劃，挑單一最佳 row_groups/cols_p1_actual 使單 array 並行度最大） ===
+            pe_nums = rows_cap * cols_cap
+            target_groups = min(pe_nums, math.ceil(S_k_tiles_total / max(1, a1)))
+            best_rg, best_c, best_prod = 1, 1, 1
+            for rg in range(min(rows_cap, target_groups), 0, -1):
+                c = min(cols_cap, target_groups // rg)
+                prod = rg * max(1, c)
+                if prod <= target_groups and prod > best_prod:
+                    best_rg, best_c, best_prod = rg, max(1, c), prod
+                    if prod == target_groups:
+                        break
+            row_groups = best_rg
+            cols_p1_actual = best_c
+            groups_per_array = best_prod
+            d_h_tiles = math.ceil(D_h_full / KK)
+            S_k_spatial_tiles_total = min(S_k_tiles_total, groups_per_array * a1)
+            S_k_temporal_tiles = math.ceil(S_k_tiles_total / max(1, S_k_spatial_tiles_total)) if S_k_spatial_tiles_total > 0 else S_k_tiles_total
 
-        debug(f"[MHA] S_q_tiles={s_q_tiles} S_k_tiles={s_k_tiles} D_tiles={d_tiles} arrays_split_options={split_options}")
-        for stq in s_q_tiles:
-            for dt in d_tiles:
-                for stk in s_k_tiles:
-                    cols_used = max(dt, stk)
-                    rows_used = stq
-                    if rows_used <= 0 or cols_used <= 0:
-                        continue
-                    for a1, a2, pipe in split_options:
-                        arrays_used_total = a1 + a2 if pipe else a1  # 順序模式只會同時使用 P1 的 arrays
-                        used_pes = rows_used * cols_used * arrays_used_total
-                        total_pes = hw.pe_array.total_pes()
-                        pe_util = min(1.0, used_pes / total_pes) if total_pes > 0 else 0.0
-                        # Tiling：沿舊接口保留 S（對應 S_q）、D 與 H（=1），另外以 metadata 帶出 S_k_tile
-                        dims = [
-                            TileDimension('S', wl.S_q, stq, 0),
-                            TileDimension('D', wl.D, dt, 0),
-                            TileDimension('H', wl.H, 1, 0)
-                        ]
-                        tiling = TilingStrategy(dims=dims)
-                        # 空間映射：rows=S_q_tile, cols=最大(cols 用於 p1/p2)，arrays 拆為 P1/P2
-                        pe_assignment: Dict[str, tuple] = {
-                            'S': (rows_used, 0, 0),
-                            'Cols': (0, cols_used, 0),
-                            'A:P1': (0, 0, a1)
-                        }
-                        if pipe:
-                            pe_assignment['A:P2'] = (0, 0, a2)
-                        spatial = SpatialMapping(
-                            dataflow=None,
-                            pe_utilization=pe_util,
-                            pe_assignment=pe_assignment,
-                            hierarchical=HierarchicalDataflow(pe_level=DataflowType.WS, array_level=[DataflowType.IS, DataflowType.OS])
-                        )
-                        # 估計 phase tile 次數（僅作為 schedule 標註，不作為性能主依據）
-                        sq_tiles = math.ceil(wl.S_q / stq)
-                        sk_tiles = math.ceil(wl.S_k / max(1, stk))
-                        d_tiles_n = math.ceil(wl.D / max(1, dt))
-                        h_tiles = wl.H  # head 以 temporal concat；此處視為外層循環
-                        phase1_tiles = int(sq_tiles * sk_tiles * h_tiles)
-                        phase2_tiles = int(sq_tiles * d_tiles_n * h_tiles)
-                        schedule = TemporalSchedule(steps=[
-                            TemporalScheduleStep(id=0, loop_indices={'phase':'QK^T'}, cycles=phase1_tiles),
-                            TemporalScheduleStep(id=1, loop_indices={'phase':'AttnV'}, cycles=phase2_tiles)
-                        ])
-                        dlb = DLBManager(blocks={'main': DLBBlock(name='main', capacity_bytes=hw.memory.onchip_bytes)})
-                        mapping_id = self.compose_mapping_id('MHA', tiling, spatial, schedule)
-                        mapping_id += f"_P1A{a1}" + (f"_P2A{a2}_PIPE" if pipe else "_SEQ")
-                        meta: Dict[str, object] = {
-                            'arrays_split': {'phase1': int(a1), 'phase2': int(a2)},
-                            'pipeline': bool(pipe),
-                            'micro_align': {'MK': MK, 'NK': NK, 'KK': KK},
-                            'softmax': {'parallel': 32, 'stages': 4},  # c_softmax=4
-                            'attn_transfer': 'DLB_to_DLB',  # 保證單 head tile 可放入對應 DLB
-                            'multi_head': {'mode': 'concat'},
-                            'phase_cols': {'p1_dim': 'S_k', 'p2_dim': 'D'},
-                            'tiles': {'S_q_tile': int(stq), 'S_k_tile': int(stk), 'D_tile': int(dt)}
-                        }
-                        mobj = MappingStrategy(
-                            workload=wl,
-                            tiling=tiling,
-                            spatial=spatial,
-                            schedule=schedule,
-                            dlb=dlb,
-                            id=mapping_id,
-                            metadata=meta
-                        )
-                        ok, reasons = ConstraintChecker.check(mobj, hw)
-                        if ok:
-                            mappings.append(mobj)
-                            if is_debug():
-                                debug(f"[MHA] accept {mapping_id} Stq={stq} Stk={stk} Dt={dt} a1={a1} a2={a2} pipe={pipe} util={pe_util:.3f}")
-                        else:
-                            if is_debug():
-                                debug(f"[MHA] reject {mapping_id} reasons={'; '.join(reasons)}")
+            # === Phase 2（依 row_groups、cols_groups、array_groups 規劃） ===
+            v_tiles_total = math.ceil(wl.S_k / KK)
+            d_tiles_p2_total = math.ceil(D_h_full / MK)
+            # 先盡量把 v_tiles 疊在 rows（同一 column）
+            row_groups_p2 = min(rows_cap, v_tiles_total)
+            col_required = math.ceil(v_tiles_total / max(1, row_groups_p2))
+            # 若單 array 的 columns 不足，合併多個 arrays 組成一個 group
+            arrays_group_size = max(1, math.ceil(col_required / max(1, cols_cap)))
+            arrays_available_p2 = a2 if pipe else 0
+            array_groups_parallel = arrays_available_p2 // arrays_group_size if arrays_group_size > 0 else 0
+            # group 內每個 array 分擔的水平欄數；不足的部分以 temporal 完成
+            col_groups_per_array = max(1, math.ceil(col_required / max(1, arrays_group_size)))
+            col_groups_per_array = min(col_groups_per_array, cols_cap)
+            # 一個 array 能同時承載的 d_tile 數（沿 D 方向切多個 groups）
+            groups_per_array_p2 = min(d_tiles_p2_total, cols_cap // max(1, col_groups_per_array))
+
+            # === Tiling 與 Schedule ===
+            dims = [
+                TileDimension('S_q', wl.S_q, MK, 0),
+                TileDimension('S_k', wl.S_k, NK, 0),
+                TileDimension('D_h', D_h_full, KK, 0),
+                TileDimension('H', wl.H, 1, 0)
+            ]
+            tiling = TilingStrategy(dims=dims)
+            S_q_tiles = math.ceil(wl.S_q / MK)
+            h_tiles = wl.H
+            phase1_tiles = int(S_q_tiles * S_k_tiles_total * h_tiles)
+            k_waves_p2 = math.ceil(v_tiles_total / max(1, row_groups_p2))
+            phase2_tiles = int(S_q_tiles * k_waves_p2 * h_tiles)
+            schedule = TemporalSchedule(steps=[
+                TemporalScheduleStep(id=0, loop_indices={'p1': (0, int(S_k_tiles_total))}, cycles=int(phase1_tiles)),
+                TemporalScheduleStep(id=1, loop_indices={'p2': (0, int(k_waves_p2))}, cycles=int(phase2_tiles))
+            ])
+
+            # === Arrays assignment 與 per-array 佈局 ===
+            p1_indices = list(range(0, a1))
+            p2_indices = list(range(a1, a1 + (a2 if pipe else 0)))
+            # Phase1 per-array 佈局（摘要：以 pe_groups 呈現）
+            phase1_layout = []
+            phase1_utils = []
+            if a1 > 0 and groups_per_array > 0:
+                base_spatial = S_k_spatial_tiles_total // a1
+                rem_spatial = S_k_spatial_tiles_total % a1
+            else:
+                base_spatial = 0
+                rem_spatial = 0
+            for idx, arr in enumerate(p1_indices):
+                sk_spatial_i = base_spatial + (1 if idx < rem_spatial else 0)
+                pe_groups_i = groups_per_array if sk_spatial_i > 0 else 0
+                util_i = pe_groups_i / float(pe_nums) if pe_nums else 0.0
+                phase1_layout.append({
+                    'array': int(arr),
+                    'rows': 0,
+                    'cols': 0,
+                    'row_groups': int(row_groups if sk_spatial_i > 0 else 0),
+                    'cols_p1': int(cols_p1_actual if sk_spatial_i > 0 else 0),
+                    'pe_groups': int(pe_groups_i),
+                    'S_k_tiles_total': int(S_k_tiles_total),
+                    'S_k_spatial_tiles': int(sk_spatial_i),
+                    'S_k_temporal_tiles': int(S_k_temporal_tiles),
+                    'D_h_tiles': int(d_h_tiles if sk_spatial_i > 0 else 0),
+                    'sticky_axis': 'cols'
+                })
+                phase1_utils.append(util_i)
+            # Phase2 per-array 佈局
+            phase2_layout = []
+            phase2_utils = []
+            used_pe_phase2 = 0
+            for idx, arr in enumerate(p2_indices):
+                group_id = idx // arrays_group_size if arrays_group_size > 0 else 0
+                active = group_id < array_groups_parallel
+                if active:
+                    rows_i = row_groups_p2
+                    cols_i = min(cols_cap, col_groups_per_array * max(1, groups_per_array_p2))
+                    util_i = (rows_i * cols_i) / float(rows_cap * cols_cap) if (rows_cap * cols_cap) else 0.0
+                    used_pe_phase2 += rows_i * cols_i
+                    phase2_layout.append({
+                        'array': int(arr),
+                        'rows': int(rows_i),
+                        'cols': int(cols_i),
+                        'S_v_tiles_total': int(v_tiles_total),
+                        'row_groups': int(row_groups_p2),
+                        'col_groups_per_group': int(col_groups_per_array),
+                        'groups_per_array': int(groups_per_array_p2),
+                        'arrays_group_size': int(arrays_group_size),
+                        'array_group_id': int(group_id),
+                        'sticky_axis': 'cols'
+                    })
+                    phase2_utils.append(util_i)
+                else:
+                    phase2_layout.append({
+                        'array': int(arr), 'rows': 0, 'cols': 0,
+                        'S_v_tiles_total': int(v_tiles_total),
+                        'row_groups': 0, 'col_groups_per_group': 0,
+                        'groups_per_array': 0, 'arrays_group_size': int(arrays_group_size),
+                        'array_group_id': int(group_id), 'sticky_axis': 'cols'
+                    })
+                    phase2_utils.append(0.0)
+
+            # === 空間摘要與 mapping 物件 ===
+            rows_used = max(1, row_groups_p2)
+            cols_used = max(1, min(cols_cap, col_groups_per_array * max(1, groups_per_array_p2)))
+            used_pe_phase1 = groups_per_array * a1
+            used_pes = used_pe_phase1 + used_pe_phase2
+            total_pes = hw.pe_array.total_pes()
+            pe_util = min(1.0, used_pes / total_pes) if total_pes > 0 else 0.0
+            # per-phase utilization（相對於各 phase 實際使用的 arrays）
+            denom_p1 = (rows_cap * cols_cap * a1) if a1 > 0 else 0
+            denom_p2 = (rows_cap * cols_cap * (a2 if pipe else 0)) if (a2 if pipe else 0) > 0 else 0
+            util_p1 = (used_pe_phase1 / denom_p1) if denom_p1 > 0 else 0.0
+            util_p2 = (used_pe_phase2 / denom_p2) if denom_p2 > 0 else 0.0
+            pe_assignment: Dict[str, tuple] = {
+                'Rows': (rows_used, 0, 0),
+                'Cols': (0, cols_used, 0),
+                'A:P1': (0, 0, a1)
+            }
+            if pipe:
+                pe_assignment['A:P2'] = (0, 0, a2)
+            spatial = SpatialMapping(
+                dataflow=None,
+                pe_utilization=pe_util,
+                pe_assignment=pe_assignment,
+                hierarchical=HierarchicalDataflow(pe_level=DataflowType.WS, array_level=[DataflowType.IS, DataflowType.OS])
+            )
+            dlb = DLBManager(blocks={'main': DLBBlock(name='main', capacity_bytes=hw.memory.onchip_bytes)})
+            mapping_id = self.compose_mapping_id('MHA', tiling, spatial, schedule)
+            mapping_id += f"_P1A{a1}" + (f"_P2A{a2}_PIPE" if pipe else "_SEQ") + f"_P1C{cols_p1_actual}_R{row_groups}"
+            meta: Dict[str, object] = {
+                'arrays_split': {'phase1': int(a1), 'phase2': int(a2)},
+                'pipeline': bool(pipe),
+                'micro_align': {'MK': MK, 'NK': NK, 'KK': KK},
+                'softmax': {'parallel': 32, 'stages': 4},
+                'attn_transfer': 'DLB_to_DLB',
+                'multi_head': {'mode': 'concat'},
+                'phase_dataflow': {'phase1': {'WS': 'K', 'inputs': ['Q']}, 'phase2': {'WS': 'V', 'inputs': ['Attn']}},
+                'phase_rows_cols': {'p1': {'rows': 0, 'cols': 0}, 'p2': {'rows': int(rows_used), 'cols': int(cols_used)}},
+                'total_d_tiles': int(d_h_tiles),
+                'tiles': {'S_q_tile': int(MK), 'S_k_tile': int(NK), 'D_h_tile': int(KK)},
+                'tiles_counters': {'S_q_tiles': int(S_q_tiles), 'S_k_tiles': int(S_k_tiles_total), 'D_h_tiles': int(d_h_tiles)},
+                'arrays_assignment': {'phase1': p1_indices, 'phase2': p2_indices},
+                'arrays_layout': {'phase1': phase1_layout, 'phase2': phase2_layout},
+                'per_array_pe_utilization': {'phase1': phase1_utils, 'phase2': phase2_utils},
+                'phase_utilization': {'p1': float(util_p1), 'p2': float(util_p2)},
+                'k_split_phase1': {
+                    'row_groups': int(row_groups),
+                    'cols': int(cols_p1_actual),
+                    'groups_per_array': int(groups_per_array),
+                    'spatial_tiles_total': int(S_k_spatial_tiles_total),
+                    'temporal_tiles': int(S_k_temporal_tiles)
+                },
+                'k_split_phase2': {
+                    'v_tiles_total': int(v_tiles_total),
+                    'row_groups': int(row_groups_p2),
+                    'col_groups_per_group': int(col_groups_per_array),
+                    'arrays_group_size': int(arrays_group_size),
+                    'array_groups_parallel': int(array_groups_parallel),
+                    'groups_per_array': int(groups_per_array_p2),
+                    'col_required': int(col_required),
+                    'k_waves': int(k_waves_p2)
+                }
+            }
+            mobj = MappingStrategy(
+                workload=wl,
+                tiling=tiling,
+                spatial=spatial,
+                schedule=schedule,
+                dlb=dlb,
+                id=mapping_id,
+                metadata=meta
+            )
+            ok, reasons = ConstraintChecker.check(mobj, hw)
+            if ok:
+                mappings.append(mobj)
+                if is_debug():
+                    debug(
+                        f"[MHA/NEW] accept {mapping_id} "
+                        f"P1(cols={cols_p1_actual},row_groups={row_groups},groups/arr={groups_per_array},util={util_p1:.3f}) "
+                        f"P2(rows={rows_used},cols={cols_used},row_groups={row_groups_p2},col_groups_per_group={col_groups_per_array},"
+                        f"groups_per_array={groups_per_array_p2},arrays_group_size={arrays_group_size},agp={array_groups_parallel},util={util_p2:.3f}) "
+                        f"utilAll={pe_util:.3f}"
+                    )
+            else:
+                if is_debug():
+                    debug(f"[MHA/NEW] reject {mapping_id} reasons={'; '.join(reasons)}")
         return mappings
 
     def generate(self, workload, hw: HardwareConfig) -> List[MappingStrategy]:

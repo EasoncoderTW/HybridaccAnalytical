@@ -36,13 +36,19 @@ echo "[4] 顯示 DRAM traffic (CSV)..."
 hybridacc ${DEBUG_FLAG[@]:-} show-traffic --ir-file "$MAPPING_FILE" --format csv | sed -n '1,3p'
 
 if command -v python >/dev/null 2>&1; then
-  echo "[5] 檢視 energy breakdown (Python)"
+  echo "[5] 解析 latency/throughput (Python quick check)"
   python - <<PY
-import json,os
-with open('$MAPPING_FILE') as f: ir=json.load(f)
-eng=ir.get('performance',{}).get('energy_breakdown',{})
-print('energy_breakdown keys:', list(eng.keys()))
-print(eng)
+import json,glob,os,sys
+p='$OUT_DIR'
+vals=[]
+for f in glob.glob(os.path.join(p,'*.json')):
+    if f.endswith('summary.json'): continue
+    with open(f) as fh: ir=json.load(fh)
+    perf=ir['performance']
+    vals.append((perf['latency_cycles'],perf['throughput_ops_per_cycle'],os.path.basename(f)))
+vals.sort()
+print('最小 latency 前 5:')
+for v in vals[:5]: print(v)
 PY
 fi
 

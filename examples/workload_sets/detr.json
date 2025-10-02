@@ -751,23 +751,603 @@
       "dtype_bytes": 2
     },
     {
-      "id": "encoder_mha",
+      "id": "enc1_self_attn",
       "type": "MHA",
       "B": 1,
       "H": 8,
-      "S": 900,
-      "D": 256,
+      "S": 625,
+      "D": 32,
       "include_proj": true,
       "dtype_bytes": 2
     },
     {
-      "id": "decoder_mha",
+      "id": "enc1_ffn1",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc1_ffn2",
+      "type": "GEMM",
+      "M": 625,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc2_self_attn",
       "type": "MHA",
       "B": 1,
       "H": 8,
-      "S": 900,
-      "D": 256,
+      "S": 625,
+      "D": 32,
       "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc2_ffn1",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc2_ffn2",
+      "type": "GEMM",
+      "M": 625,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc3_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 625,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc3_ffn1",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc3_ffn2",
+      "type": "GEMM",
+      "M": 625,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc4_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 625,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc4_ffn1",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc4_ffn2",
+      "type": "GEMM",
+      "M": 625,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc5_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 625,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc5_ffn1",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc5_ffn2",
+      "type": "GEMM",
+      "M": 625,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc6_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 625,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc6_ffn1",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "enc6_ffn2",
+      "type": "GEMM",
+      "M": 625,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 100,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_cross_qk",
+      "type": "GEMM",
+      "M": 800,
+      "N": 625,
+      "K": 32,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_cross_av",
+      "type": "GEMM",
+      "M": 800,
+      "N": 32,
+      "K": 625,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_cross_q_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_cross_k_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_cross_v_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_cross_out_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_ffn1",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec1_ffn2",
+      "type": "GEMM",
+      "M": 100,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 100,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_cross_qk",
+      "type": "GEMM",
+      "M": 800,
+      "N": 625,
+      "K": 32,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_cross_av",
+      "type": "GEMM",
+      "M": 800,
+      "N": 32,
+      "K": 625,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_cross_q_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_cross_k_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_cross_v_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_cross_out_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_ffn1",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec2_ffn2",
+      "type": "GEMM",
+      "M": 100,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 100,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_cross_qk",
+      "type": "GEMM",
+      "M": 800,
+      "N": 625,
+      "K": 32,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_cross_av",
+      "type": "GEMM",
+      "M": 800,
+      "N": 32,
+      "K": 625,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_cross_q_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_cross_k_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_cross_v_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_cross_out_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_ffn1",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec3_ffn2",
+      "type": "GEMM",
+      "M": 100,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 100,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_cross_qk",
+      "type": "GEMM",
+      "M": 800,
+      "N": 625,
+      "K": 32,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_cross_av",
+      "type": "GEMM",
+      "M": 800,
+      "N": 32,
+      "K": 625,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_cross_q_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_cross_k_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_cross_v_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_cross_out_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_ffn1",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec4_ffn2",
+      "type": "GEMM",
+      "M": 100,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 100,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_cross_qk",
+      "type": "GEMM",
+      "M": 800,
+      "N": 625,
+      "K": 32,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_cross_av",
+      "type": "GEMM",
+      "M": 800,
+      "N": 32,
+      "K": 625,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_cross_q_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_cross_k_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_cross_v_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_cross_out_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_ffn1",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec5_ffn2",
+      "type": "GEMM",
+      "M": 100,
+      "K": 2048,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_self_attn",
+      "type": "MHA",
+      "B": 1,
+      "H": 8,
+      "S": 100,
+      "D": 32,
+      "include_proj": true,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_cross_qk",
+      "type": "GEMM",
+      "M": 800,
+      "N": 625,
+      "K": 32,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_cross_av",
+      "type": "GEMM",
+      "M": 800,
+      "N": 32,
+      "K": 625,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_cross_q_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_cross_k_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_cross_v_proj",
+      "type": "GEMM",
+      "M": 625,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_cross_out_proj",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 256,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_ffn1",
+      "type": "GEMM",
+      "M": 100,
+      "K": 256,
+      "N": 2048,
+      "dtype_bytes": 2
+    },
+    {
+      "id": "dec6_ffn2",
+      "type": "GEMM",
+      "M": 100,
+      "K": 2048,
+      "N": 256,
       "dtype_bytes": 2
     }
   ]
