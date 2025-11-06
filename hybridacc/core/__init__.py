@@ -4,7 +4,7 @@ from .types import (  # noqa: F401
     Conv2DWorkload, GEMMWorkload, MHAWorkload,
     HardwareConfig, PEArrayConfig, PortBandwidth, MemoryConfig, NoCConfig,
     TileDimension, TilingStrategy, HierarchicalDataflow, SpatialMapping,
-    TemporalSchedule, TemporalScheduleStep, DLBBlock, DLBManager,
+    TemporalSchedule, TemporalScheduleStep, SRAMManager,
     MappingStrategy, EstimationResult
 )
 __all__ = [name for name in globals().keys() if not name.startswith('_')]

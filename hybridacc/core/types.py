@@ -215,36 +215,149 @@ class SpatialMapping:
     pe_assignment: Dict[str, Tuple[int,int,int]]  # dim -> (rows, cols, arrays)
     hierarchical: Optional[HierarchicalDataflow] = None
 
+class TensorType(Enum):
+    INPUT = auto()
+    OUTPUT = auto()
+    WEIGHT = auto()
+    BIAS = auto()
+
+@dataclass
+class TensorInfo:
+    CONV2D_DIM_NAMES = ['N','C','H','W']
+    GEMM_DIM_NAMES = ['M','N','K']
+
+    type: TensorType
+    element_bytes: int
+    dim: Dict[str, Tuple[int, int]]  # dimension sizes (from, to)
+
+    def element_count(self) -> int:
+        count = 1
+        for size in self.dim.values():
+            count *= size[1] - size[0]
+        return count
+
+    def size_bytes(self) -> int:
+        return self.element_count() * self.element_bytes
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, TensorInfo):
+            return False
+        if self.type != other.type:
+            return False
+        if self.element_bytes != other.element_bytes:
+            return False
+
+        for dim_name, (from_a, to_a) in self.dim.items():
+            if dim_name not in other.dim:
+                return False
+            from_b, to_b = other.dim[dim_name]
+            if from_a != from_b or to_a != to_b:
+                return False
+        return True
+
+    def __gt__(self, other: Any) -> bool:
+        if not isinstance(other, TensorInfo):
+            return NotImplemented
+        if self.type != other.type:
+            return self.type.value > other.type.value
+
+        for dim_name in sorted(set(self.dim.keys())):
+            start_a, end_a = self.dim.get(dim_name, (0,0))
+            start_b, end_b = other.dim.get(dim_name, (0,0))
+            if start_a != start_b:
+                return start_a > start_b
+            if end_a != end_b:
+                return end_a > end_b
+        return False
+
+    def __hash__(self) -> int:
+        dim_items = tuple(sorted((k, v[0], v[1]) for k, v in self.dim.items()))
+        return hash((self.type, self.element_bytes, dim_items))
+
+    def __repr__(self):
+        return f"TensorInfo(type={self.type.name}, element_bytes={self.element_bytes}, dim={self.dim})"
+
+class TensorPositionType(Enum):
+    LOAD = auto()
+    SRAM = auto()
+    STORE = auto()
+
+@dataclass
+class TensorLifeTimeBlock:
+    position: TensorPositionType
+    start_step: int
+    end_step: int
+
+@dataclass
+class TensorLifeTime:
+    lifetime: List[TensorLifeTimeBlock] = field(default_factory=list)
+    def add_block(self, position: TensorPositionType, start_step: int, end_step: int):
+        self.lifetime.append(TensorLifeTimeBlock(position, start_step, end_step))
+
+    def total_lifetime_steps(self) -> int:
+        return sum(block.end_step - block.start_step for block in self.lifetime)
+
+class TemporalScheduleStepType(Enum):
+    COMPUTE = auto()
+    LOAD = auto()
+    STORE = auto()
+
 @dataclass
 class TemporalScheduleStep:
-    id: int
-    loop_indices: Dict[str, Tuple[int,int]]
-    cycles: int
+    id: int = -1
+    loop_indices: Dict[str, Tuple[int,int]] = field(default_factory=dict)
+    related_tensors: List[TensorInfo] = field(default_factory=list)
+    cycles: int = 0
+    operation: TemporalScheduleStepType = TemporalScheduleStepType.COMPUTE
+
+    def __repr__(self):
+        return f"Step(id={self.id}, operation={self.operation.name}, loops={self.loop_indices}, cycles={self.cycles})"
 
 @dataclass
 class TemporalSchedule:
     steps: List[TemporalScheduleStep]
+    only_compute_steps: bool = True
     def total_cycles(self) -> int:
         return sum(s.cycles for s in self.steps)
 
-@dataclass
-class DLBBlock:
-    name: str
-    capacity_bytes: int
-    used_bytes: int = 0
+    def reset_id(self):
+        for i, step in enumerate(self.steps):
+            step.id = i
+
+    def __repr__(self):
+        return f"TemporalSchedule(only_compute_steps={self.only_compute_steps}, steps={self.steps})"
 
 @dataclass
-class DLBManager:
-    blocks: Dict[str, DLBBlock]
-    def allocate(self, name: str, bytes_needed: int) -> bool:
-        b = self.blocks.get(name)
-        if not b: return False
-        if b.used_bytes + bytes_needed > b.capacity_bytes: return False
-        b.used_bytes += bytes_needed
-        return True
-    def release(self, name: str):
-        b = self.blocks.get(name)
-        if b: b.used_bytes = 0
+class SRAMManager:
+    capacity_bytes: int
+    tensors: List[TensorInfo] = field(default_factory=list)
+    def total_used_bytes(self) -> int:
+        return sum(t.size_bytes() for t in self.tensors)
+
+    def is_in_sram(self, tensor: TensorInfo) -> bool:
+        return tensor in self.tensors
+
+    def has_capacity_for(self, tensor: TensorInfo) -> bool:
+        return (self.total_used_bytes() + tensor.size_bytes()) <= self.capacity_bytes
+
+    def load_to_sram(self, tensor: TensorInfo) -> bool:
+        if self.has_capacity_for(tensor):
+            self.tensors.append(tensor)
+            return True
+        return False
+
+    def remove_tensor(self, tensor: TensorInfo) -> bool:
+        if tensor in self.tensors:
+            self.tensors.remove(tensor)
+            return True
+        return False
+
+    def clear(self):
+        self.tensors.clear()
+
+    def __repr__(self):
+        return f"SRAMManager(capacity_bytes={self.capacity_bytes}, used_bytes={self.total_used_bytes()})"
+
 
 @dataclass
 class MappingStrategy:
@@ -252,7 +365,6 @@ class MappingStrategy:
     tiling: TilingStrategy
     spatial: SpatialMapping
     schedule: TemporalSchedule
-    dlb: DLBManager
     id: str
     metadata: Dict[str, Any] = field(default_factory=dict)
 

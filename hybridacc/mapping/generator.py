@@ -3,10 +3,11 @@ import math, hashlib
 from datetime import datetime
 from ..core.types import (MappingStrategy, TilingStrategy, TileDimension, SpatialMapping,
                           TileDimension, TilingStrategy, HierarchicalDataflow, TemporalSchedule,
-                          TemporalScheduleStep, DLBManager, DLBBlock, Workload, DataflowType,
-                          Conv2DWorkload, GEMMWorkload, MHAWorkload, HardwareConfig)
+                          TemporalScheduleStep, SRAMManager, Workload, DataflowType,
+                          Conv2DWorkload, GEMMWorkload, MHAWorkload, HardwareConfig, TensorInfo, TensorType)
 from ..validation.constraints import ConstraintChecker
 from ..core.log import debug, is_debug
+from .scheduler import Scheduler, Conv2DScheduler, GEMMScheduler
 
 class MappingGenerator:
     CONV2D_PE_TILING_RULES = ConstraintChecker.CONV2D_PE_TILING_RULES
@@ -127,25 +128,75 @@ class MappingGenerator:
                                 pe_assignment=pe_assignment,
                                 hierarchical=HierarchicalDataflow(pe_level=DataflowType.WS, array_level=[DataflowType.IS, DataflowType.OS])
                             )
-                            # Schedule: waves (height) 外層, K tiles 中層, C tiles 內層
+                            # Schedule: 完整的波形資訊，包含 Ho, K, C 的所有 tiles
                             steps = []
                             step_id = 0
-                            for h_idx in range(Ho_tiles):
-                                height_actual = ho_t if h_idx < Ho_tiles -1 else (Ho_full - ho_t*(Ho_tiles-1))
-                                height_ratio = height_actual / ho_t
-                                base_cycles = K_tiles * C_tiles
-                                cycles = math.ceil(base_cycles * height_ratio)
-                                steps.append(TemporalScheduleStep(id=step_id, loop_indices={'Ho': (h_idx*ho_t, h_idx*ho_t + height_actual)}, cycles=cycles))
-                                step_id += 1
-                            schedule = TemporalSchedule(steps=steps)
-                            dlb = DLBManager(blocks={'main': DLBBlock(name='main', capacity_bytes=hw.memory.onchip_bytes)})
-                            mapping_id = self.compose_mapping_id('CONV2D', tiling, spatial, schedule) + f"_CiMul{num_ci_t}_Apar{apar}"
+
+                            # 計算各維度的 waves
+                            Ho_waves = math.ceil(Ho_full / ho_t) if arrays_used == 1 or apar != 'Ho' else math.ceil(Ho_tiles / arrays_used)
+                            K_waves = math.ceil(wl.K / K_tile) if arrays_used == 1 or apar != 'K' else math.ceil(K_tiles / arrays_used)
+                            C_waves = math.ceil(wl.C / C_tile)
+
+                            # 生成每個波形組合的調度步驟
+                            for ho_wave in range(Ho_waves):
+                                for k_wave in range(K_waves):
+                                    for c_wave in range(C_waves):
+                                        # 計算實際的範圍和大小
+                                        if apar == 'Ho' and arrays_used > 1:
+                                            ho_start = ho_wave * ho_t * arrays_used
+                                            ho_end = min(Ho_full, ho_start + ho_t * arrays_used)
+                                        else:
+                                            ho_start = ho_wave * ho_t
+                                            ho_end = min(Ho_full, ho_start + ho_t)
+
+                                        if apar == 'K' and arrays_used > 1:
+                                            k_start = k_wave * K_tile * arrays_used
+                                            k_end = min(wl.K, k_start + K_tile * arrays_used)
+                                        else:
+                                            k_start = k_wave * K_tile
+                                            k_end = min(wl.K, k_start + K_tile)
+
+                                        c_start = c_wave * C_tile
+                                        c_end = min(wl.C, c_start + C_tile)
+
+                                        # 計算該步驟的實際工作量和週期
+                                        actual_ho = ho_end - ho_start
+                                        actual_k = k_end - k_start
+                                        actual_c = c_end - c_start
+
+                                        # 基礎週期計算（考慮實際維度大小）
+                                        base_ops = actual_ho * actual_k * actual_c * Wo_full * wl.R * wl.S
+                                        cycles = max(1, math.ceil(base_ops / (used_pes * 4)))  # 假設每PE每週期4個MAC
+
+                                        hi_start = ho_start - (wl.R // 2)
+                                        hi_end = ho_end + (wl.R // 2)
+
+                                        steps.append(TemporalScheduleStep(
+                                            id=step_id,
+                                            loop_indices={
+                                                'K': (k_start, k_end),
+                                                'Ho': (ho_start, ho_end),
+                                                'C': (c_start, c_end),
+                                            },
+                                            cycles=cycles,
+                                            related_tensors=[
+                                                TensorInfo(type=TensorType.INPUT, element_bytes=2, dim={"N": (0, wl.N), "C": (c_start, c_end), "H": (hi_start, hi_end), "W": (0, wl.W)}),
+                                                TensorInfo(type=TensorType.WEIGHT, element_bytes=2, dim={"N": (k_start, k_end), "C": (c_start, c_end), "H": (0, wl.R), "W": (0, wl.S)}),
+                                                TensorInfo(type=TensorType.OUTPUT, element_bytes=2, dim={"N": (0, wl.N), "C": (k_start, k_end), "H": (ho_start, ho_end), "W": (0, wl.W)}),
+                                            ]
+                                        ))
+                                        step_id += 1
+
+                            scheduler = Conv2DScheduler(schedule=TemporalSchedule(steps=steps), hw_config=hw)
+                            scheduler.optimize()
+                            optimized_schedule = scheduler.optimized_schedule
+
+                            mapping_id = self.compose_mapping_id('CONV2D', tiling, spatial, optimized_schedule) + f"_CiMul{num_ci_t}_Apar{apar}"
                             m = MappingStrategy(
                                 workload=wl,
                                 tiling=tiling,
                                 spatial=spatial,
-                                schedule=schedule,
-                                dlb=dlb,
+                                schedule=optimized_schedule,
                                 id=mapping_id,
                                 metadata={'num_ci_t': num_ci_t, 'ho_t': ho_t, 'row_pe_sets': row_pe_sets, 'arrays_parallel': apar, 'arrays_used': arrays_used,
                                           'temporal_order': ['K','C','psum','Ho']}
@@ -252,24 +303,127 @@ class MappingGenerator:
                             pe_assignment=pe_assignment,
                             hierarchical=HierarchicalDataflow(pe_level=DataflowType.WS, array_level=[DataflowType.OS])
                         )
-                        # 週期：compute + row_reduce + col_reduce
-                        total_macs_per_tile = Mt * Nt * Kt
+                        # TemporalSchedule: 包含 M, N, K 的完整波形資訊
+                        steps: List[TemporalScheduleStep] = []
+                        step_id = 0
+
+                        # 計算各維度的波形數量
+                        M_waves = math.ceil(M / Mt) if arrays_used == 1 or a_mode != 'M' else math.ceil(m_tiles_total / arrays_used)
+                        N_waves = math.ceil(N / Nt) if arrays_used == 1 or a_mode != 'N' else math.ceil(n_tiles_total / arrays_used)
+                        K_waves = math.ceil(Kfull / Kt)
+
+                        # 計算每週期 MAC 數
                         macs_per_cycle = 4 * max(1, used_pes)
-                        compute_cycles = math.ceil(total_macs_per_tile / macs_per_cycle)
-                        steps: List[TemporalScheduleStep] = [
-                            TemporalScheduleStep(id=0, loop_indices={'phase': (0, 0)}, cycles=int(compute_cycles))
-                        ]
-                        per_tile_add_cycles = math.ceil((MK * NK) / 4)
-                        step_id = 1
+
+                        # Compute phase: 為每個 M, N, K tile 組合生成步驟
+                        for m_wave in range(M_waves):
+                            for n_wave in range(N_waves):
+                                for k_wave in range(K_waves):
+                                    # 計算實際範圍
+                                    if a_mode == 'M' and arrays_used > 1:
+                                        m_start = m_wave * Mt * arrays_used
+                                        m_end = min(M, m_start + Mt * arrays_used)
+                                    else:
+                                        m_start = m_wave * Mt
+                                        m_end = min(M, m_start + Mt)
+
+                                    if a_mode == 'N' and arrays_used > 1:
+                                        n_start = n_wave * Nt * arrays_used
+                                        n_end = min(N, n_start + Nt * arrays_used)
+                                    else:
+                                        n_start = n_wave * Nt
+                                        n_end = min(N, n_start + Nt)
+
+                                    k_start = k_wave * Kt
+                                    k_end = min(Kfull, k_start + Kt)
+
+                                    # 計算該步驟的實際工作量
+                                    actual_m = m_end - m_start
+                                    actual_n = n_end - n_start
+                                    actual_k = k_end - k_start
+
+                                    tile_ops = actual_m * actual_n * actual_k
+                                    cycles = max(1, math.ceil(tile_ops / macs_per_cycle))
+
+                                    steps.append(TemporalScheduleStep(
+                                        id=step_id,
+                                        loop_indices={
+                                            'phase': 'compute',
+                                            'M': (m_start, m_end),
+                                            'N': (n_start, n_end),
+                                            'K': (k_start, k_end),
+                                            'wave_id': (m_wave, n_wave, k_wave)
+                                        },
+                                        cycles=cycles
+                                    ))
+                                    step_id += 1
+
+                        # Row reduction phase (如果需要)
                         if k_rows > 1:
-                            row_reduce_cycles = (k_rows - 1) * m_tiles_total * n_tiles_total * per_tile_add_cycles
-                            steps.append(TemporalScheduleStep(id=step_id, loop_indices={'row_reduce': (0, 0)}, cycles=int(row_reduce_cycles)))
-                            step_id += 1
+                            per_tile_add_cycles = math.ceil((MK * NK) / 4)
+                            for m_wave in range(M_waves):
+                                for n_wave in range(N_waves):
+                                    reduction_cycles = (k_rows - 1) * per_tile_add_cycles
+
+                                    if a_mode == 'M' and arrays_used > 1:
+                                        m_start = m_wave * Mt * arrays_used
+                                        m_end = min(M, m_start + Mt * arrays_used)
+                                    else:
+                                        m_start = m_wave * Mt
+                                        m_end = min(M, m_start + Mt)
+
+                                    if a_mode == 'N' and arrays_used > 1:
+                                        n_start = n_wave * Nt * arrays_used
+                                        n_end = min(N, n_start + Nt * arrays_used)
+                                    else:
+                                        n_start = n_wave * Nt
+                                        n_end = min(N, n_start + Nt)
+
+                                    steps.append(TemporalScheduleStep(
+                                        id=step_id,
+                                        loop_indices={
+                                            'phase': 'row_reduce',
+                                            'M': (m_start, m_end),
+                                            'N': (n_start, n_end),
+                                            'wave_id': (m_wave, n_wave, -1)
+                                        },
+                                        cycles=reduction_cycles
+                                    ))
+                                    step_id += 1
+
+                        # Column reduction phase (如果需要)
                         if team_size > 1:
-                            col_reduce_cycles = (team_size - 1) * m_tiles_total * n_tiles_total * per_tile_add_cycles
-                            steps.append(TemporalScheduleStep(id=step_id, loop_indices={'col_reduce': (0, 0)}, cycles=int(col_reduce_cycles)))
+                            per_tile_add_cycles = math.ceil((MK * NK) / 4)
+                            for m_wave in range(M_waves):
+                                for n_wave in range(N_waves):
+                                    reduction_cycles = (team_size - 1) * per_tile_add_cycles
+
+                                    if a_mode == 'M' and arrays_used > 1:
+                                        m_start = m_wave * Mt * arrays_used
+                                        m_end = min(M, m_start + Mt * arrays_used)
+                                    else:
+                                        m_start = m_wave * Mt
+                                        m_end = min(M, m_start + Mt)
+
+                                    if a_mode == 'N' and arrays_used > 1:
+                                        n_start = n_wave * Nt * arrays_used
+                                        n_end = min(N, n_start + Nt * arrays_used)
+                                    else:
+                                        n_start = n_wave * Nt
+                                        n_end = min(N, n_start + Nt)
+
+                                    steps.append(TemporalScheduleStep(
+                                        id=step_id,
+                                        loop_indices={
+                                            'phase': 'col_reduce',
+                                            'M': (m_start, m_end),
+                                            'N': (n_start, n_end),
+                                            'wave_id': (m_wave, n_wave, -1)
+                                        },
+                                        cycles=reduction_cycles
+                                    ))
+                                    step_id += 1
                         schedule = TemporalSchedule(steps=steps)
-                        dlb = DLBManager(blocks={'main': DLBBlock(name='main', capacity_bytes=hw.memory.onchip_bytes)})
                         mapping_id = self.compose_mapping_id('GEMM', tiling, spatial, schedule)
                         metadata: Dict[str, object] = {
                             'micro_kernel': {'m': MK, 'n': NK, 'k_chunk': KK},
@@ -288,7 +442,6 @@ class MappingGenerator:
                             tiling=tiling,
                             spatial=spatial,
                             schedule=schedule,
-                            dlb=dlb,
                             id=mapping_id,
                             metadata=metadata
                         )
@@ -371,15 +524,155 @@ class MappingGenerator:
                 TileDimension('H', wl.H, 1, 0)
             ]
             tiling = TilingStrategy(dims=dims)
-            S_q_tiles = math.ceil(wl.S_q / MK)
-            h_tiles = wl.H
-            phase1_tiles = int(S_q_tiles * S_k_tiles_total * h_tiles)
-            k_waves_p2 = math.ceil(v_tiles_total / max(1, row_groups_p2))
-            phase2_tiles = int(S_q_tiles * k_waves_p2 * h_tiles)
-            schedule = TemporalSchedule(steps=[
-                TemporalScheduleStep(id=0, loop_indices={'p1': (0, int(S_k_tiles_total))}, cycles=int(phase1_tiles)),
-                TemporalScheduleStep(id=1, loop_indices={'p2': (0, int(k_waves_p2))}, cycles=int(phase2_tiles))
-            ])
+
+            # 計算波形數量
+            S_q_waves = math.ceil(wl.S_q / MK)
+            S_k_waves = math.ceil(wl.S_k / NK)
+            D_h_waves = math.ceil(D_h_full / KK)
+            H_waves = wl.H
+
+            # Phase 1: QK^T + Softmax - 詳細的波形調度
+            steps = []
+            step_id = 0
+
+            # Phase 1: 為每個 S_q, S_k, D_h, H tile 組合生成步驟
+            for h_wave in range(H_waves):
+                for sq_wave in range(S_q_waves):
+                    for sk_wave in range(S_k_waves):
+                        for dh_wave in range(D_h_waves):
+                            # 計算實際範圍
+                            sq_start = sq_wave * MK
+                            sq_end = min(wl.S_q, sq_start + MK)
+
+                            sk_start = sk_wave * NK
+                            sk_end = min(wl.S_k, sk_start + NK)
+
+                            dh_start = dh_wave * KK
+                            dh_end = min(D_h_full, dh_start + KK)
+
+                            h_start = h_wave
+                            h_end = h_wave + 1
+
+                            # 計算該步驟的實際工作量 (QK^T)
+                            actual_sq = sq_end - sq_start
+                            actual_sk = sk_end - sk_start
+                            actual_dh = dh_end - dh_start
+
+                            # QK^T: 2 * B * H * S_q * S_k * D
+                            qkt_ops = 2 * wl.B * actual_sq * actual_sk * actual_dh
+
+                            # 估算週期 (考慮 Phase1 的有效 PE)
+                            effective_pes = groups_per_array if a1 > 0 else 1
+                            cycles = max(1, math.ceil(qkt_ops / (effective_pes * 4)))
+
+                            steps.append(TemporalScheduleStep(
+                                id=step_id,
+                                loop_indices={
+                                    'phase': 'p1_qkt',
+                                    'H': (h_start, h_end),
+                                    'S_q': (sq_start, sq_end),
+                                    'S_k': (sk_start, sk_end),
+                                    'D_h': (dh_start, dh_end),
+                                    'wave_id': (h_wave, sq_wave, sk_wave, dh_wave)
+                                },
+                                cycles=cycles
+                            ))
+                            step_id += 1
+
+            # Softmax 步驟 - 為每個 query position 添加 softmax
+            for h_wave in range(H_waves):
+                for sq_wave in range(S_q_waves):
+                    sq_start = sq_wave * MK
+                    sq_end = min(wl.S_q, sq_start + MK)
+                    actual_sq = sq_end - sq_start
+
+                    h_start = h_wave
+                    h_end = h_wave + 1
+
+                    # Softmax: B * H * S_q * S_k operations
+                    softmax_ops = wl.B * actual_sq * wl.S_k
+                    # Softmax 通常有專用硬體，這裡假設固定週期
+                    softmax_cycles = max(1, math.ceil(softmax_ops / 32))  # 假設 32 並行
+
+                    steps.append(TemporalScheduleStep(
+                        id=step_id,
+                        loop_indices={
+                            'phase': 'softmax',
+                            'H': (h_start, h_end),
+                            'S_q': (sq_start, sq_end),
+                            'wave_id': (h_wave, sq_wave, -1, -1)
+                        },
+                        cycles=softmax_cycles
+                    ))
+                    step_id += 1
+
+            # Phase 2: Attn*V - 如果有 pipeline 模式
+            if pipe and a2 > 0:
+                v_waves_p2 = math.ceil(wl.S_k / KK)  # V 的 sequence 維度切分
+                d_waves_p2 = math.ceil(D_h_full / MK)  # output D 維度切分
+
+                for h_wave in range(H_waves):
+                    for sq_wave in range(S_q_waves):
+                        for v_wave in range(v_waves_p2):
+                            for d_wave in range(d_waves_p2):
+                                # 計算實際範圍
+                                sq_start = sq_wave * MK
+                                sq_end = min(wl.S_q, sq_start + MK)
+
+                                v_start = v_wave * KK
+                                v_end = min(wl.S_k, v_start + KK)
+
+                                d_start = d_wave * MK
+                                d_end = min(D_h_full, d_start + MK)
+
+                                h_start = h_wave
+                                h_end = h_wave + 1
+
+                                # 計算該步驟的實際工作量 (Attn*V)
+                                actual_sq = sq_end - sq_start
+                                actual_v = v_end - v_start
+                                actual_d = d_end - d_start
+
+                                # Attn*V: 2 * B * H * S_q * S_k * D
+                                attn_v_ops = 2 * wl.B * actual_sq * actual_v * actual_d
+
+                                # 估算週期 (考慮 Phase2 的有效 PE)
+                                effective_pes_p2 = used_pe_phase2 if used_pe_phase2 > 0 else 1
+                                cycles = max(1, math.ceil(attn_v_ops / (effective_pes_p2 * 4)))
+
+                                steps.append(TemporalScheduleStep(
+                                    id=step_id,
+                                    loop_indices={
+                                        'phase': 'p2_attn_v',
+                                        'H': (h_start, h_end),
+                                        'S_q': (sq_start, sq_end),
+                                        'S_k_v': (v_start, v_end),
+                                        'D_h': (d_start, d_end),
+                                        'wave_id': (h_wave, sq_wave, v_wave, d_wave)
+                                    },
+                                    cycles=cycles
+                                ))
+                                step_id += 1
+            else:
+                # 序列模式：Phase 2 在 Phase 1 完成後執行
+                # 添加一個簡化的 Phase 2 步驟
+                total_p2_ops = 2 * wl.B * wl.H * wl.S_q * wl.S_k * D_h_full
+                p2_cycles = max(1, math.ceil(total_p2_ops / 4))  # 沒有專用 PE 時的保守估計
+
+                steps.append(TemporalScheduleStep(
+                    id=step_id,
+                    loop_indices={
+                        'phase': 'p2_sequential',
+                        'H': (0, wl.H),
+                        'S_q': (0, wl.S_q),
+                        'S_k_v': (0, wl.S_k),
+                        'D_h': (0, D_h_full),
+                        'wave_id': (-1, -1, -1, -1)
+                    },
+                    cycles=p2_cycles
+                ))
+
+            schedule = TemporalSchedule(steps=steps)
 
             # === Arrays assignment 與 per-array 佈局 ===
             p1_indices = list(range(0, a1))
@@ -471,7 +764,6 @@ class MappingGenerator:
                 pe_assignment=pe_assignment,
                 hierarchical=HierarchicalDataflow(pe_level=DataflowType.WS, array_level=[DataflowType.IS, DataflowType.OS])
             )
-            dlb = DLBManager(blocks={'main': DLBBlock(name='main', capacity_bytes=hw.memory.onchip_bytes)})
             mapping_id = self.compose_mapping_id('MHA', tiling, spatial, schedule)
             mapping_id += f"_P1A{a1}" + (f"_P2A{a2}_PIPE" if pipe else "_SEQ") + f"_P1C{cols_p1_actual}_R{row_groups}"
             meta: Dict[str, object] = {
@@ -505,7 +797,7 @@ class MappingGenerator:
                     'array_groups_parallel': int(array_groups_parallel),
                     'groups_per_array': int(groups_per_array_p2),
                     'col_required': int(col_required),
-                    'k_waves': int(k_waves_p2)
+                    'k_waves': int(math.ceil(v_tiles_total / max(1, row_groups_p2)))
                 }
             }
             mobj = MappingStrategy(
@@ -513,7 +805,6 @@ class MappingGenerator:
                 tiling=tiling,
                 spatial=spatial,
                 schedule=schedule,
-                dlb=dlb,
                 id=mapping_id,
                 metadata=meta
             )

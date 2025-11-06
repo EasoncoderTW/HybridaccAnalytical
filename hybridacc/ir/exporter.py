@@ -104,12 +104,13 @@ def schedule_section(mapping: MappingStrategy) -> Dict[str, Any]:
     sched = mapping.schedule
     return {
         'total_cycles': sched.total_cycles(),
+        'total_waves': len(sched.steps),
         'steps': [
-            {
+            str({
                 'id': s.id,
                 'cycles': s.cycles,
                 'loop_indices': {k: {'start':v[0],'end':v[1]} for k,v in s.loop_indices.items()}
-            } for s in sched.steps
+            }) for s in sched.steps
         ]
     }
 
